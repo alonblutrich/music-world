@@ -5,3 +5,5 @@
 .source .scope{font-size:13px;line-height:1.5;min-height:0;color:#b3cbd3;margin:2px 0 0}
 
 #live-diagnostics{white-space:pre-wrap;direction:ltr;text-align:left;font:12px/1.4 Consolas,monospace;color:#d2e9ed;max-height:220px;overflow:auto;margin:10px 0 0}
+
+.motion-choice{display:flex;align-items:center;gap:9px;margin-top:14px;font-size:15px}.motion-choice input{width:19px;height:19px;accent-color:#b2e1cb}.flight-note{font-size:13px;line-height:1.5;color:#bed5da;margin:8px 0 0}

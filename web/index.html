@@ -7,6 +7,7 @@
 <section class="control" aria-label="שליטה במקור האודיו">
  <div class="source"><span class="label">מקור המערכת</span><strong id="source">ממתין לחיבור מקומי</strong><p id="scope" class="scope">כל השמע בהתקן ברירת המחדל, כולל התראות ושיחות; לא מיקרופון.</p><p id="status" role="status" aria-live="polite">הנוף במנוחה. לכידת אודיו מתחילה רק בלחיצה.</p></div>
  <div class="buttons"><button id="start" disabled>התחלה</button><button id="stop" class="secondary" disabled>עצירה</button></div>
+ <label class="motion-choice"><input id="calm-motion" type="checkbox"> תנועה רגועה</label><p class="flight-note">מעוף בסיסי גם בשקט; עוצמת האודיו מגבירה את העלייה והמהירות.</p>
  <p class="privacy">אודיו המערכת בלבד · ללא מיקרופון, הקלטה או העלאה</p>
 </section>
 <details class="diagnostics"><summary>בדיקת מקור</summary><p>אם המקור שקט, אפשר להשמיע צליל בדיקה מלאכותי חלש בפלט המערכת. הוא אינו הוכחה למוזיקה של המשתמש.</p><button id="tone" class="secondary" disabled>צליל בדיקה חלש — 2 שניות</button><output id="diagnostic-status"></output><pre id="live-diagnostics" aria-label="מדידות בדיקה">אין נתונים</pre></details>
