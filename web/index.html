@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Music World — עולם מהמוזיקה שלך</title><link rel="stylesheet" href="/styles.css"></head>
+<body>
+<canvas id="world" aria-label="נוף תלת ממדי המגיב למדידות האודיו; אינו הקלטה"></canvas>
+<header class="top"><div><span class="eyebrow">MUSIC WORLD</span><h1>העולם שנבנה מהמוזיקה שלך</h1></div><span id="mode" class="mode">לא הופעל</span></header>
+<section class="control" aria-label="שליטה במקור האודיו">
+ <div class="source"><span class="label">מקור המערכת</span><strong id="source">ממתין לחיבור מקומי</strong><p id="scope" class="scope">כל השמע בהתקן ברירת המחדל, כולל התראות ושיחות; לא מיקרופון.</p><p id="status" role="status" aria-live="polite">הנוף במנוחה. לכידת אודיו מתחילה רק בלחיצה.</p></div>
+ <div class="buttons"><button id="start" disabled>התחלה</button><button id="stop" class="secondary" disabled>עצירה</button></div>
+ <p class="privacy">אודיו המערכת בלבד · ללא מיקרופון, הקלטה או העלאה</p>
+</section>
+<details class="diagnostics"><summary>בדיקת מקור</summary><p>אם המקור שקט, אפשר להשמיע צליל בדיקה מלאכותי חלש בפלט המערכת. הוא אינו הוכחה למוזיקה של המשתמש.</p><button id="tone" class="secondary" disabled>צליל בדיקה חלש — 2 שניות</button><output id="diagnostic-status"></output><pre id="live-diagnostics" aria-label="מדידות בדיקה">אין נתונים</pre></details>
+<script type="module" src="/app.js"></script>
+</body></html>
+
