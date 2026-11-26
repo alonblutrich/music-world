@@ -65,10 +65,14 @@ The test command uses synthetic sessions, formats and signal data. It does not a
 All runtime assets are local; the page uses no CDN. The server discloses the playback device before starting. No particular song, service or per-application stream is identified.
 
 ## Evidence and current limits
+
+The current visual checkpoint adds continuous forward flight through a green valley and instanced city buildings, with audio-driven lift and speed and an optional calm mode. This visual revision is experimental: controlled frame-cadence validation and dynamic experience review are still pending.
+
+The measurements below describe the earlier stationary prototype, before the drone-flight revision. They are not performance results for the current visuals.
 On one workstation, live system-mix audio was observed changing the scene uniforms; the specific music source was not identified. Stop showed the current control state as stopped and the scene inactive with zeroed uniforms. A 960×760 layout was also inspected.
 
 One 1280×720, DPR 1 observation lasted 30,000.7 ms and recorded 1,800 requestAnimationFrame callbacks, with a 16.8 ms 95th-percentile RAF interval and 13.5 ms 95th-percentile time from metric receipt to frame. The page was visibly inspected before and after the interval; the user reported that it remained in the foreground. Continuous visibility was not independently established. RAF cadence is not GPU execution time, and metric-to-frame timing is not audible-input-to-screen latency. These observations do not guarantee performance on other hardware.
 
-Build and test passed with 45 synthetic assertions. Lease expiry and device-loss behavior were checked synthetically; those checks do not establish live device-loss behavior.
+The unchanged audio-service code and synthetic suite previously passed build and test with 45 assertions. Later visual changes do not inherit live or performance acceptance from that result. Lease expiry and device-loss behavior were checked synthetically; those checks do not establish live device-loss behavior.
 
 No binary release, automated CI badge, cross-machine performance guarantee or license grant is asserted here.
