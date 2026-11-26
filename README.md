@@ -2,6 +2,10 @@
 
 # Music World
 
+A local Windows experiment that turns currently playing system audio into a real-time 3D landscape.
+
+**Work in progress.** Live system-mix response and browser controls have been exercised on one workstation. The measurements below describe that observation, not a finished release or a performance guarantee.
+
 [The idea](#the-idea) · [Privacy and controls](#privacy-and-controls) · [Run locally](#run-locally) · [Design](#design) · [Evidence and current limits](#evidence-and-current-limits)
 
 ## Quick start
@@ -17,10 +21,6 @@ flowchart LR
     C --> D[Local bounded metrics]
     D --> E[WebGL2 landscape]
 ```
-
-A local Windows experiment that turns currently playing system audio into a real-time 3D landscape.
-
-**Work in progress.** Live system-mix response and browser controls have been exercised on one workstation. The measurements below describe that observation, not a finished release or a performance guarantee.
 
 ## The idea
 Bass, midrange, high-frequency energy and overall level influence a perspective landscape with terrain, lighting, distant ridges and atmospheric depth. The scene receives bounded metrics from a local Windows audio service; it does not receive recorded audio.
@@ -39,6 +39,8 @@ Protected content, exclusive-mode playback, unsupported mix formats and unavaila
 
 ## Run locally
 Requires Windows, Chrome with WebGL2 and **.NET SDK 9.0.321** already installed. The current developer command uses the standard Windows SDK location. No package or SDK installation is performed by the project.
+
+The current local WIP prototype targets .NET 9, which is [out of support](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core); migration to a supported .NET release is separate work before wider use.
 
 From this checkout in Command Prompt:
 
