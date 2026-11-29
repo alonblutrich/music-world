@@ -1,6 +1,7 @@
 // Audio-agnostic, build-once CPU geometry. No renderer, scheduler or capture lifecycle.
 export const PERIOD=512;
-export const INSTANCE_STRIDE=9; // x, baseY, z, width, depth, height, tint, kind, groundUpper
+export const INSTANCE_STRIDE=9;
+export const VALLEY_TOWN=Object.freeze({clusters:5,rows:3,zStart:25,rowStep:26,bankOffset:6,laneX:43,laneStep:20,roadX:28}); // x, baseY, z, width, depth, height, tint, kind, groundUpper
 export const ENVIRONMENTS=Object.freeze([
  Object.freeze({id:'valley',label:'עמק ירוק',sky:[.18,.45,.65],ground:[.12,.34,.10],waterLevel:0,atmosphere:'daylight-river'}),
  Object.freeze({id:'night-city',label:'עיר לילה',sky:[.015,.025,.08],ground:[.07,.085,.12],waterLevel:null,atmosphere:'night-urban'}),
@@ -36,7 +37,14 @@ export function createEnvironment(id,{flight=false}={}){check(id);const nx=fligh
  for(let z=0;z<=nz;z++)for(let x=0;x<=nx;x++){const px=(x/nx-.5)*720,pz=z/nz*PERIOD;positions.set([px,heightAt(id,px,pz),pz],p);normals.set(normalAt(id,px,pz),p);p+=3;}
  let q=0;for(let z=0;z<nz;z++)for(let x=0;x<nx;x++){const a=z*(nx+1)+x;indices.set([a,a+nx+1,a+1,a+1,a+nx+1,a+nx+2],q);q+=6;}
  const structures=[],stones=[];const add=(target,x,z,width,depth,h,tint,kind)=>{const e=footprintEnvelope(id,x,z,width,depth);target.push(x,e.lower,z,width,depth,e.upper+h-e.lower,tint,kind,e.upper);};
- if(id==='valley'){const count=flight?60:120,perCluster=count/5,lanes=flight?2:3;for(let i=0;i<count;i++){const cluster=Math.floor(i/perCluster),bank=i%2,side=bank?-1:1,lot=Math.floor((i%perCluster)/2),lane=lot%lanes,row=Math.floor(lot/lanes),x=side*(42+lane*15+2*Math.sin((cluster+1)*(lot+1))),z=25+cluster*PERIOD/5+row*15+bank*6+1.5*Math.sin(cluster*2+lot);add(structures,x,z,4.5+(cluster*5+lot*3+bank)%5,5+((cluster*7+lot*2+bank)%4)*1.5,3+((cluster*3+lot*5+bank)%6)*1.2,((cluster*11+lot*7+bank*5)%31)/30,0);}}
+ if(id==='valley'){
+  const t=VALLEY_TOWN,lanes=flight?1:2,families=[[[0,0,8,12,9],[-5.5,4,8,6,5]],[[0,0,13,6,5],[0,5.5,6,9,14]],[[1,0,6,13,11],[-4,3,6,9,7]]];
+  for(let cluster=0;cluster<t.clusters;cluster++)for(let bank=0;bank<2;bank++)for(let row=0;row<t.rows;row++)for(let lane=0;lane<lanes;lane++){
+   const side=bank?-1:1,family=(cluster+row+bank+lane)%families.length,originZ=t.zStart+cluster*PERIOD/t.clusters+row*t.rowStep+bank*t.bankOffset;
+   const parts=families[family].map(([dx,dz,width,depth,h])=>{const x=side*(t.laneX+lane*t.laneStep+dx),z=originZ+dz;return {x,z,width,depth,h,footing:footprintEnvelope(id,x,z,width,depth)};});
+   const roofDatum=Math.max(...parts.map(p=>p.footing.upper));for(let part=0;part<parts.length;part++){const p=parts[part],e=p.footing,tint=(family+.5)/3+part*.06;structures.push(p.x,e.lower,p.z,p.width,p.depth,roofDatum+p.h-e.lower,tint,0,e.upper);}
+  }
+ }
  if(id==='night-city')for(let z=0;z<24;z+=flight?2:1)for(let x=0;x<10;x++){if(flight&&z===22&&x===9)continue;const side=x<5?-1:1;add(structures,side*(29+(x%5)*15),z*PERIOD/24,7+(z+x)%4,8+(z*3+x)%4,12+(z*11+x*7)%42,((z*7+x*13)%29)/28,1);}
  if(id==='coast')for(let z=0;z<24;z+=flight?2:1){const pz=z*PERIOD/24;for(let x=0;x<4;x++)add(stones,-50-x*27+12*Math.sin(z),pz,9+(z+x)%7,8+(z*3+x)%7,8+(z*7+x)%18,((z+x)%11)/10,2);if(z%2===0)add(structures,160+8*Math.sin(z),pz,6,7,4+z%4,.6,0);}
  const terrain={positions,normals,indices},solidMesh=solids(),rockMesh=rocks(),instances={structures:new Float32Array(structures),rocks:new Float32Array(stones)};
