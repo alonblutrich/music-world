@@ -10,6 +10,8 @@ A Windows work-in-progress experiment that maps the default playback device's sy
 
 Requires Windows, Chrome with WebGL2 and **.NET SDK 9.0.321** already installed. The command file uses `C:\Program Files\dotnet\dotnet.exe`; it performs no SDK/package installation. [.NET 9 is out of support](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core); migration is separate work before wider use.
 
+For development tests, install Node.js separately (the checked version was 24.22.3). Node is required by `dev.cmd test`, not by the browser/server production runtime. No Node packages are needed.
+
 From the source directory in Command Prompt:
 
 ```bat
@@ -51,7 +53,7 @@ The public test selection excludes internal recorded-audio comparisons, fixed-ma
 
 ## Evidence and limits
 
-This checkpoint preserves a snapshot of ongoing development. Its source includes model-only/synthetic checks and browser diagnostics, but their presence is not proof they pass on this release copy. On this isolated release copy, `dev.cmd build` and `dev.cmd test` passed with SDK 9.0.321 (131 synthetic assertions); four additional managed startup/suppression/continuity modes passed. With Node 24.22.3, eight of twelve selected checks passed. Four checks remain failing: generated-building normal/winding consistency, a local-response mapping expectation, session-observer completion, and optional baseline-wire request ordering with its required generated synthetic fixture. These failures are unresolved and require review; no assertions or production behavior were weakened to publish this snapshot. Historical developer observations do not automatically transfer to this test selection.
+This checkpoint preserves a snapshot of ongoing development. Its source includes model-only/synthetic checks and browser diagnostics, but their presence is not proof they pass on this release copy. On this isolated release copy, `dev.cmd build` passed with SDK 9.0.321. After independent review corrected four mismatched test fixtures/expectations, the combined `dev.cmd test` passed: 131 default synthetic assertions, four additional managed startup/suppression/continuity modes, generated wire-fixture serialization, and all twelve selected Node checks on Node 24.22.3. The command checks the Node prerequisite and stops on failure. The original four red results remain part of the development history; their corrections did not change product code. These scoped synthetic/model checks are not browser, audio, GPU or musicality acceptance. Historical developer observations do not automatically transfer to this test selection.
 
 A separate one-workstation observation of the same scene revision with user music recorded about 30.016 seconds, 1,801 RAF intervals and a 17 ms maximum interval in an active dedicated Chrome window. Calm mode changed movement. This is attributed browser-cadence/local-preview evidence, not an independent test of this sanitized source package or acoustic synchronization; previous 15-minute baseline evidence does not establish endurance of this scene. Previous experiments also established limited capture/control and browser response observations. They do not establish current visual acceptance, audio-to-display latency, GPU timing or continuous musical synchronization. Source-only model quality, internal event emission and CPU-submitted visual cues are different measurements. Known rhythm/generalization failures and gaps in sustained real-music operation remain; no universal FPS, long-session success or listening-quality claim is made here.
 

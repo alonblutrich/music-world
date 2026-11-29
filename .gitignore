@@ -2,3 +2,43 @@
 **/bin/
 **/obj/
 *.user
+
+# Local secrets and machine environment (never commit real credentials).
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Private tooling, runtime dependencies, records and data.
+.company-private/
+.private-archive/
+.tools/
+.sdk/
+.venv/
+venv/
+node_modules/
+runtime/
+weights/
+evidence/
+intake/
+
+# Captured/source audio and separately provisioned model artifacts.
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.m4a
+*.aac
+*.wma
+*.aiff
+*.pcm
+*.pt
+*.pth
+*.safetensors
+*.onnx
+*.ckpt
+*.gguf
+*.ggml
