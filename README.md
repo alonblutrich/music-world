@@ -2,76 +2,57 @@
 
 # Music World
 
-A local Windows experiment that turns currently playing system audio into a real-time 3D landscape.
+A Windows work-in-progress experiment that maps the default playback device's system audio to a WebGL2 landscape. The interface is in Hebrew, with three selectable environments.
 
-**Work in progress.** Live system-mix response and browser controls have been exercised on one workstation. The measurements below describe that observation, not a finished release or a performance guarantee.
+**Source checkpoint, not a finished release.** Rhythm accuracy, perceived musical flow, startup time and sustained normal operation remain open. Publishing this source does not establish smoothness, synchronization or customer acceptance.
 
-[The idea](#the-idea) · [Privacy and controls](#privacy-and-controls) · [Run locally](#run-locally) · [Design](#design) · [Evidence and current limits](#evidence-and-current-limits)
+## Run the public native path
 
-## Quick start
+Requires Windows, Chrome with WebGL2 and **.NET SDK 9.0.321** already installed. The command file uses `C:\Program Files\dotnet\dotnet.exe`; it performs no SDK/package installation. [.NET 9 is out of support](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core); migration is separate work before wider use.
 
-On Windows with .NET SDK 9.0.321 and Chrome with WebGL2, run `dev.cmd build` then `dev.cmd run`, and open `http://127.0.0.1:8765/`. Review the displayed playback device and press Start to begin capture. Stop releases it. The interface is in Hebrew.
+From the source directory in Command Prompt:
 
-## Signal flow
-
-```mermaid
-flowchart LR
-    A[Windows playback device] --> B[WASAPI loopback]
-    B --> C[In-memory analysis]
-    C --> D[Local bounded metrics]
-    D --> E[WebGL2 landscape]
+```bat
+dev.cmd doctor
+dev.cmd build
+dev.cmd test
+dev.cmd run --local-response
 ```
 
-## The idea
-Bass, midrange, high-frequency energy and overall level influence a perspective landscape with terrain, lighting, distant ridges and atmospheric depth. The scene receives bounded metrics from a local Windows audio service; it does not receive recorded audio.
+Open [the local interface](http://127.0.0.1:8765/). Keep the terminal running. The fixed port must be available. Review the playback device and click Start explicitly; Stop releases capture. Build/cache/test output belongs under ignored `.local/`.
 
-The source is the **default Windows playback device's shared-mode system mix**, not a microphone or a specific streaming service. That mix can include notifications and calls. Check the displayed device and capture scope before pressing Start.
+`--local-response` selects the native analysis path without resolving or loading learned-runtime configuration. Native attacks and energy response are experimental; they are not an accepted tempo/beat-phase or instrument-identification solution. A clean clone without learned configuration also uses the native path. Configuration errors in a configured learned path are errors, not permission to silently substitute another model.
+
+## Learned mode is local-only
+
+The optional learned path reads ignored `.local/rhythm-zero.json`. It requires an independently provisioned compatible Python interpreter, the exact hash-checked private worker/runtime modules, verified model weights and dependency assets. Those files, their machine-specific paths/configuration and internal evidence are **not distributed in this repository**. The C# bridge validates interpreter/worker identity and runtime protocol; there is no automatic download or installer.
+
+`dev.cmd run` can select that path only when valid local prerequisites already exist. This repository is not a complete portable learned-mode package and does not promise learned-mode clone-and-run operation. Do not add personal configuration, weights or runtime assets to Git to make it appear portable. Weight/dependency licensing must be settled before any separate redistribution; this checkpoint grants no new license.
 
 ## Privacy and controls
-- No capture on launch. Start is explicit; Stop releases capture.
-- No microphone, music-file upload, account sign-in, Spotify API or OAuth.
-- PCM is analyzed in memory; it is not saved, uploaded or sent to the browser.
-- Local UI and API bind to 127.0.0.1:8765, with same-origin checks and an in-memory session token.
-- An owner-session heartbeat expires after 2.5 seconds without renewal. Device changes stop capture rather than silently switching sources.
-- A separate, clearly labeled button plays a weak two-second test tone only after a click. Its output still has to travel through Windows loopback; it does not inject metrics into the scene.
 
-Protected content, exclusive-mode playback, unsupported mix formats and unavailable devices may not be capturable. The application does not change system volume, the selected device or protection settings.
+- No capture on launch: Start is explicit; Stop releases loopback capture. Stopping capture does not necessarily terminate a warmed learned worker immediately; application disposal owns worker cleanup.
+- The source is the default Windows playback device's shared-mode **system mix**, which can include notifications and calls. It is not a microphone or an isolated Spotify/application stream.
+- PCM is analyzed in memory and is not saved, uploaded or sent to the browser. Learned mode passes bounded PCM through local process pipes to its separately provisioned worker.
+- No music-file upload, account sign-in, Spotify API or OAuth. The server binds to `127.0.0.1:8765`, serves only `web/`, checks same-origin requests and uses in-memory session tokens.
+- Owner-session heartbeat expiry and device-change guards remain. Device changes stop capture instead of silently changing sources.
+- The separate test-tone button requests a weak two-second tone only after a click; tone output must pass through actual Windows loopback rather than injecting scene metrics.
 
-## Run locally
-Requires Windows, Chrome with WebGL2 and **.NET SDK 9.0.321** already installed. The current developer command uses the standard Windows SDK location. No package or SDK installation is performed by the project.
+Protected content, exclusive-mode playback, unavailable devices and unsupported formats may prevent capture. The program does not change device selection, system volume or content protection.
 
-The current local WIP prototype targets .NET 9, which is [out of support](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core); migration to a supported .NET release is separate work before wider use.
+## Layout and checks
 
-From this checkout in Command Prompt:
+- `server/`: local ASP.NET Core service, WASAPI loopback, native analysis and bounded optional learned-worker bridge/lifecycle.
+- `web/`: local, dependency-free WebGL2 scene and same-origin controller; no CDN.
+- `tests/capture/`: managed synthetic checks with fake capture/worker data; no real audio device or model invocation in the documented default test command.
+- `tests/web/`: Node-based unit/model checks, not actual browser, GPU, listening or end-to-end timing proof. For example, `node tests/web/onset.checks.mjs`.
 
-    dev.cmd doctor
-    dev.cmd build
-    dev.cmd test
-    dev.cmd run
+The public test selection excludes internal recorded-audio comparisons, fixed-machine diagnostics, model/research runners and vendor reference sources. Their private results are not portable regression fixtures. Unsupported internal diagnostic command modes are rejected by the public managed test entrypoint. No copyrighted recording, user audio or annotation dataset is bundled.
 
-Then open:
+## Evidence and limits
 
-    http://127.0.0.1:8765/
+This checkpoint preserves a snapshot of ongoing development. Its source includes model-only/synthetic checks and browser diagnostics, but their presence is not proof they pass on this release copy. Release-copy build/check results are pending independent review and verification; historical developer observations do not automatically transfer to the sanitized test selection.
 
-The interface is currently in Hebrew. Capture starts only after its Start button is clicked. Keep the terminal running while using the page. The fixed port must be available. Build output and tool caches stay under .local and are not part of the source repository.
+Previous experiments on one workstation established limited capture/control and browser response observations. They do not establish current visual acceptance, audio-to-display latency, GPU timing or continuous musical synchronization. Source-only model quality, internal event emission and CPU-submitted visual cues are different measurements. Known rhythm/generalization failures and gaps in sustained real-music operation remain; no universal FPS, long-session success or listening-quality claim is made here.
 
-The test command uses synthetic sessions, formats and signal data. It does not access live audio, open a browser or change Windows settings.
-
-## Design
-- server/: ASP.NET Core local service, WASAPI shared-mode loopback worker, bounded in-memory analysis and session/generation lifecycle.
-- web/: dependency-free WebGL2 terrain and a same-origin browser controller.
-- tests/capture/: safe managed regression checks.
-
-All runtime assets are local; the page uses no CDN. The server discloses the playback device before starting. No particular song, service or per-application stream is identified.
-
-## Evidence and current limits
-
-The current experimental demo flies forward through a green valley and instanced city buildings. System-audio level drives lift and speed, with an optional calm-motion control. A reviewer observed changing perspective in a sequence of live browser frames and verified the Start/Stop flow. This was not a continuous video or a controlled listening comparison; musical expressiveness and the strength of calm mode have not been independently validated across songs or listeners.
-
-On one Windows workstation in Chrome, a 1280×720, DPR 1 run recorded 1,800 requestAnimationFrame intervals over 30,013 ms: the 95th-percentile RAF interval was 16.8 ms and received-metric-to-frame time was 14.7 ms. All 1,801 sampled document states were visible and focused, with no recorded visibility/focus events; the user also reported bringing Chrome to the foreground. These are browser-document observations, not independent Windows foreground verification, GPU timing or audible-input-to-screen latency. Earlier uncontrolled observations were much slower; their cause was not isolated. This is a scoped observation, not a performance guarantee.
-
-Live system-mix measurements and camera lift changed during use; no particular song or application was identified. Stop left the camera position, route and lift unchanged in two observations three seconds apart, while animation was inactive and audio energy/uniforms were zero. Stop freezes the pose rather than resetting the camera. A 960×760 layout was also inspected.
-
-The unchanged audio-service code and synthetic suite previously passed build and test with 45 assertions. Separate model-only checks cover bounded rendering resources, periodic terrain, Start/Stop and weak/strong/calm lift mapping; they are not live musical evidence. Lease expiry and device loss were tested synthetically, not through live hardware disconnection.
-
-No binary release, automated CI badge, cross-machine performance guarantee or license grant is asserted here.
+No binary release, automated CI badge, production-readiness claim or new license grant is asserted. The landscape banner/preview are illustrations of the project, not evidence of current musical synchronization.

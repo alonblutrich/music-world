@@ -1,17 +1,17 @@
 using System.Runtime.InteropServices;
 namespace MusicWorld;
 
-public sealed class WasapiFactory : ILoopbackFactory
+public sealed class WasapiFactory(IRhythmRuntime? rhythm=null) : ILoopbackFactory
 {
     public DeviceInfo Probe() => WasapiLoopback.Probe();
-    public ILoopback Start() => new WasapiLoopback();
+    public ILoopback Start() => new WasapiLoopback(rhythm);
 }
 // All methods, including final release, are called by CaptureService's single MTA worker.
 public sealed class WasapiLoopback : ILoopback
 {
     IMMDeviceEnumerator? enumerator; IMMDevice? endpoint; IAudioClient? client; IAudioCaptureClient? capture;
     bool started; readonly AudioAnalysis analysis; readonly WaveFormat format; readonly float[] scratch;
-    long lastAnalysis;
+    long lastAnalysis;readonly IRhythmSourceTap? rhythmTap;
     public DeviceInfo Device { get; }
     public static DeviceInfo Probe()
     {
@@ -19,7 +19,7 @@ public sealed class WasapiLoopback : ILoopback
         try { e=CreateEnumerator(); e.GetDefaultAudioEndpoint(0,1,out d); return Describe(d); }
         finally { Release(d); Release(e); }
     }
-    public WasapiLoopback()
+    public WasapiLoopback(IRhythmRuntime? rhythm=null)
     {
         IntPtr mix=IntPtr.Zero;
         try
@@ -30,6 +30,7 @@ public sealed class WasapiLoopback : ILoopback
             client.GetMixFormat(out mix); format=WaveFormat.Read(mix);
             Device=Device with { SampleRate=format.SampleRate, Channels=format.Channels };
             analysis=new AudioAnalysis(format.SampleRate,format.Channels);
+            rhythmTap=rhythm?.CreateSourceTap(format.SampleRate,format.Channels);
             scratch=new float[checked(format.SampleRate*format.Channels/2)];
             Guid session=Guid.Empty; client.Initialize(0,0x20000,1_000_000,0,mix,ref session);
             iid=typeof(IAudioCaptureClient).GUID;client.GetService(ref iid,out obj);capture=(IAudioCaptureClient)obj;
@@ -55,12 +56,13 @@ public sealed class WasapiLoopback : ILoopback
             try
             {
                 if((flags & ~7u)!=0)throw new InvalidOperationException("Unsupported audio buffer flags");
-                if((flags&1)!=0)analysis.Reset(); // Discontinuity clears the FFT window. Flag4 invalidates device timestamps; only local observation UTC is exposed.
+                if((flags&1)!=0){analysis.Reset();rhythmTap?.Discontinuity();} // Discontinuity clears the FFT window. Flag4 invalidates device timestamps; only local observation UTC is exposed.
                 int length=checked((int)frames*format.Channels);
                 if(length>scratch.Length)throw new InvalidOperationException("Audio packet exceeds bound");
                 if((flags&2)!=0)Array.Clear(scratch,0,length);
                 else { if(data==IntPtr.Zero)throw new InvalidOperationException("Missing audio data");format.Decode(data,scratch.AsSpan(0,length)); }
                 analysis.Add(scratch.AsSpan(0,length));
+                rhythmTap?.Add(scratch.AsSpan(0,length),System.Diagnostics.Stopwatch.GetTimestamp());
                 Array.Clear(scratch,0,length);
             }
             finally { capture.ReleaseBuffer(frames); }
@@ -70,6 +72,7 @@ public sealed class WasapiLoopback : ILoopback
     }
     public void Dispose()
     {
+        try{rhythmTap?.Dispose();}catch{/* A managed tap must not prevent COM release. */}
         if(started) { try { client?.Stop(); } catch(COMException) { } started=false; }
         try { Release(capture); }
         finally { capture=null;try { Release(client); }

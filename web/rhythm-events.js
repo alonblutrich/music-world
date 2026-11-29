@@ -1,0 +1,122 @@
+// Learned rhythm history consumer only. No classifier, scheduler, PCM or cross-clock arithmetic.
+const safe=(n,min=0)=>Number.isSafeInteger(n)&&n>=min;
+const age=n=>Number.isFinite(n)&&n>=0;
+const states=new Set(['unconfigured','unloaded','preparing','ready','error']);
+const statuses=new Set(['inactive','preparing','priming','available','silence','stale','overload','unsupported','error','limit']);
+const counters=['rawEventsObserved','silenceRejected','staleRejected','cancelledRejected','futureRejected','sourceResets','queueOverflows'];
+const qpc=value=>typeof value==='string'&&value.length>0&&value.length<=32&&/^\d+$/.test(value);
+const requireValue=(ok,reason)=>{if(!ok)throw Error(reason);};
+const projectFixed=(value,keys,validate,reason)=>{
+ if(value===undefined)return undefined;if(value===null)return null;
+ requireValue(value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===keys.length&&keys.every(k=>Object.hasOwn(value,k)&&safe(value[k]))&&validate(value),reason);
+ return Object.fromEntries(keys.map(k=>[k,value[k]]));
+};
+function workerView(model){
+ const workerMemory=projectFixed(model.workerMemory,['jobCommitLimitBytes','jobPeakCommitBytes','processPeakWorkingSetBytes'],v=>v.jobCommitLimitBytes===2147483648,'model-worker-memory');
+ const workerState=projectFixed(model.workerState,['frames','convCaches','temporalCaches','stateBytes','stateCapBytes','minTemporalKeys','maxTemporalKeys','featureSamples','featureRanges','decoderBeatValues','decoderDownbeatValues'],v=>v.frames<=1440000&&v.convCaches<=4&&v.temporalCaches<=9&&v.stateCapBytes===16777216&&v.stateBytes<=v.stateCapBytes&&v.minTemporalKeys<=v.maxTemporalKeys&&v.maxTemporalKeys<=257&&v.featureSamples<=8192&&v.featureRanges<=64&&v.decoderBeatValues<=3&&v.decoderDownbeatValues<=3,'model-worker-state');
+ return {...(workerMemory===undefined?{}:{workerMemory}),...(workerState===undefined?{}:{workerState})};
+}
+function modelView(model){
+ requireValue(model&&states.has(model.state)&&typeof model.provider==='string'&&model.provider.length<=128,'model');
+ requireValue(model.protocolVersion===2&&model.analysisMode==='continuous'&&model.maxAnalysisFrames===null&&model.maxFeatureIndex===1439999,'model-capability');
+ requireValue((model.warmupMs===null||age(model.warmupMs))&&(model.error===null||typeof model.error==='string'),'model-bounds');
+ for(const key of counters)requireValue(safe(model[key]),'model-counter');
+ // Deliberately omit provider/error strings: diagnostics need no local model paths or free-form errors.
+ return {...Object.fromEntries(['state','warmupMs','protocolVersion','analysisMode','maxAnalysisFrames','maxFeatureIndex',...counters].map(key=>[key,model[key]])),...workerView(model)};
+}
+const suppressionReasons=new Set(['source-silence','source-cancelled','source-future','source-stale','publication-revision','snapshot-age','snapshot-cancelled','snapshot-future']);
+// Independent audit only: never changes cue eligibility or substitutes aggregate rejection counts.
+function auditSuppression(frame,s,watermark,missing){
+ const base={version:1,generation:frame.generation,analysisEpoch:s.analysisEpoch,priorWatermark:watermark,throughId:s.lastIssuedId,rawMissingIds:missing,confirmedSuppressedIds:0,unexplainedMissingIds:missing,status:missing?'unknown':'not-required',invalidReason:null,covered:[]};
+ const finish=value=>Object.freeze({...value,covered:Object.freeze(value.covered.map(e=>Object.freeze({...e})))}),invalid=reason=>finish({...base,status:'invalid',invalidReason:reason});
+ try{
+  const map=s.suppressionV1;if(map===undefined||map===null)return finish(base);
+  const keys=['version','generation','analysisEpoch','throughId','capacity','entries'];
+  if(!map||typeof map!=='object'||Array.isArray(map)||Object.keys(map).length!==keys.length||!keys.every(k=>Object.hasOwn(map,k)))return invalid('shape');
+  if(map.version!==1||map.generation!==frame.generation||map.analysisEpoch!==s.analysisEpoch||map.throughId!==s.lastIssuedId||map.capacity!==16||!Array.isArray(map.entries)||map.entries.length>16)return invalid('domain-or-cap');
+  let prior=0;const covered=[];
+  for(const entry of map.entries){
+   if(!entry||typeof entry!=='object'||Array.isArray(entry)||Object.keys(entry).length!==2||!Object.hasOwn(entry,'id')||!Object.hasOwn(entry,'reason')||!safe(entry.id,1)||entry.id<=prior||entry.id>map.throughId||!suppressionReasons.has(entry.reason)||s.events.some(e=>e.id===entry.id))return invalid('entry');
+   prior=entry.id;if(entry.id>watermark)covered.push({id:entry.id,reason:entry.reason});
+  }
+  if(covered.length>missing)return invalid('coverage');
+  return finish({...base,status:'verified',confirmedSuppressedIds:covered.length,unexplainedMissingIds:missing-covered.length,covered});
+ }catch{return invalid('unreadable');}
+}
+export class RhythmEventConsumer {
+ constructor(){this.model=null;this.reset('initial');}
+ reset(reason='stop'){
+  if(['initial','start','stop','handshake'].includes(reason)){
+   this.session=null;this.generation=null;this.epoch=null;this.end=null;this.workerEnd=null;this.rate=null;this.seq=null;
+   this.issued=0;this.expired=0;this.overflow=0;this.intrinsics=new Map();
+   this.totals={accepted:0,coalesced:0,ageRejected:0,missingHistoryIds:0};
+  }
+  this.clearAvailability(reason);
+ }
+ clearAvailability(reason){this.lastHistoryAudit=null;this.status='inactive';this.reason=reason;this.lastDelta={accepted:0,coalesced:0,ageRejected:0,missingHistoryIds:0};}
+ diagnostics(){return {historyAudit:this.lastHistoryAudit?{...this.lastHistoryAudit,covered:this.lastHistoryAudit.covered.map(e=>({...e}))}:null,producer:'learned-rhythm',status:this.status,reason:this.reason,analysisEpoch:this.epoch,lastIssuedId:this.issued,sourceExpiredCount:this.expired,sourceOverflowCount:this.overflow,model:this.model?{...this.model,...workerView(this.model)}:null,lastDelta:{...this.lastDelta},consumerTotals:{...this.totals},acceptanceAgeCapMs:200,cueScaleMode:'fixed-cue-scale',scope:'Beat/downbeat are model labels, not instruments. Target/source age are estimates, not annotation truth or acoustic latency. Missing history IDs include raw rejected-ID holes, not missed musical beats. Model counters include rejected raw predictions; QPC values stay opaque.'};}
+ consume(frame,metadata,now){
+  try{
+   requireValue(frame&&typeof frame.sessionId==='string'&&frame.sessionId.length>0&&safe(frame.generation)&&safe(frame.seq),'identity');
+   // A new page session is authorized only by an explicit handshake reset. Never follow an old response back.
+   if(this.session!==null&&frame.sessionId!==this.session)return {event:null,ignored:'other-session'};
+   if(this.generation!==null&&frame.generation<this.generation)return {event:null,ignored:'old-generation'};
+   const sameRun=frame.sessionId===this.session&&frame.generation===this.generation,s=frame.rhythmV1;
+   if(sameRun&&safe(s?.analysisEpoch,1)&&this.epoch!==null&&s.analysisEpoch<this.epoch)return {event:null,ignored:'old-epoch'};
+   if(sameRun&&this.seq!==null&&frame.seq<this.seq)return {event:null,ignored:'out-of-order-frame'};
+   requireValue(statuses.has(frame.rhythmStatus),'rhythm-status');
+   const model=modelView(frame.rhythmModel);
+   requireValue(metadata&&age(metadata.requestElapsedMs)&&age(metadata.receivedAtPerformanceMs)&&age(now)&&now>=metadata.receivedAtPerformanceMs,'browser-age');
+   if(frame.rhythmStatus!=='available'){
+    requireValue(s===null,'unavailable-with-history');
+    if(!sameRun){this.session=frame.sessionId;this.generation=frame.generation;this.epoch=null;this.end=null;this.workerEnd=null;this.rate=null;this.issued=0;this.expired=0;this.overflow=0;this.intrinsics=new Map();}this.seq=frame.seq;this.model=model;this.clearAvailability(frame.rhythmStatus);this.status=frame.rhythmStatus;
+    return {event:null,resetReason:frame.rhythmStatus};
+   }
+   requireValue(model.state==='ready'&&frame.state==='capturing'&&frame.signal==='sound','source-unavailable');
+   requireValue(s&&safe(s.analysisEpoch,1)&&safe(s.sampleRate,8000)&&s.sampleRate<=192000,'snapshot-header');
+   for(const key of ['endSampleIndex','workerInputEndSampleIndex','lastIssuedId','expiredCount','overflowCount'])requireValue(safe(s[key]),'snapshot-indices');
+   requireValue(s.workerInputEndSampleIndex<=s.endSampleIndex&&age(s.sourceObservationAgeMs)&&age(s.snapshotAgeMs),'snapshot-order-age');
+   requireValue(Array.isArray(s.events)&&s.events.length<=16,'history-cap');
+   requireValue(s.firstRetainedId===(s.events[0]?.id??null),'first-retained-id');
+   requireValue(s.events.length<=s.lastIssuedId,'history-accounting');
+   requireValue(s.clock&&s.clock.kind==='windows-qpc'&&safe(s.clock.frequency,1)&&['parentSnapshotQpc','sourceObservedQpc','parentReceiptQpc'].every(k=>qpc(s.clock[k])),'source-clock');
+   const same=sameRun&&s.analysisEpoch===this.epoch;
+   if(same&&(s.endSampleIndex<this.end||s.workerInputEndSampleIndex<this.workerEnd))return {event:null,ignored:'out-of-order-snapshot'};
+   if(same)requireValue(s.sampleRate===this.rate,'sample-rate-change-within-epoch');
+   if(same)requireValue(s.lastIssuedId>=this.issued&&s.expiredCount>=this.expired&&s.overflowCount>=this.overflow,'counter-regression');
+   let priorId=0;
+   const intrinsicKeys=['kind','targetSampleIndex','decisionInputEndSampleIndex','sourceIngestToWorkerInputMs','workerInputToDecisionMs','workerDecisionToEmitMs','workerEmitToParentReceiptMs','workerInputQpc','workerDecisionQpc','workerEmittedQpc','parentReceiptQpc'];
+   const history=new Map();
+   for(const e of s.events){
+    requireValue(safe(e.id,1)&&e.id>priorId&&e.id<=s.lastIssuedId&&['beat','downbeat'].includes(e.kind),'event-order-kind');
+    requireValue(safe(e.targetSampleIndex)&&safe(e.decisionInputEndSampleIndex)&&e.targetSampleIndex<=s.endSampleIndex&&e.decisionInputEndSampleIndex<=s.workerInputEndSampleIndex,'event-source-order');
+    requireValue(age(e.ageAtSnapshotMs)&&e.ageAtSnapshotMs<=200&&['sourceIngestToWorkerInputMs','workerInputToDecisionMs','workerDecisionToEmitMs','workerEmitToParentReceiptMs'].every(k=>age(e[k])),'event-age-timings');
+    requireValue(['workerInputQpc','workerDecisionQpc','workerEmittedQpc','parentReceiptQpc'].every(k=>qpc(e[k])),'event-clock');
+    requireValue(e.ageAtSnapshotMs+1e-6>=(s.endSampleIndex-e.targetSampleIndex)*1000/s.sampleRate,'event-age-below-source');
+    const intrinsic=JSON.stringify(intrinsicKeys.map(k=>e[k]));
+    if(same&&this.intrinsics.has(e.id))requireValue(this.intrinsics.get(e.id)===intrinsic,'event-mutated');
+    history.set(e.id,intrinsic);priorId=e.id;
+   }
+   const watermark=same?this.issued:0,unseen=s.events.filter(e=>e.id>watermark),eligible=[];
+   let rejected=0;
+   for(const e of unseen){
+    // ageAtSnapshot already includes source-observation age. Do NOT add either snapshot age again.
+    const totalAge=e.ageAtSnapshotMs+metadata.requestElapsedMs+(now-metadata.receivedAtPerformanceMs);
+    requireValue(age(totalAge),'total-age');
+    if(totalAge<=200)eligible.push({source:e,age:totalAge});else rejected++;
+   }
+   const missing=s.lastIssuedId-watermark-unseen.length;requireValue(safe(missing),'unseen-accounting');
+   const historyAudit=auditSuppression(frame,s,watermark,missing);
+   const delta={accepted:eligible.length?1:0,coalesced:Math.max(0,eligible.length-1),ageRejected:rejected,missingHistoryIds:missing};
+   const totals={};for(const key of Object.keys(this.totals)){totals[key]=this.totals[key]+delta[key];requireValue(safe(totals[key]),'consumer-counter-overflow');}
+   const changed=!same;
+   this.session=frame.sessionId;this.generation=frame.generation;this.epoch=s.analysisEpoch;this.seq=frame.seq;
+   this.end=s.endSampleIndex;this.workerEnd=s.workerInputEndSampleIndex;this.rate=s.sampleRate;this.issued=s.lastIssuedId;this.expired=s.expiredCount;this.overflow=s.overflowCount;
+   this.intrinsics=history;
+   this.model=model;this.status='available';this.reason=null;this.lastDelta=delta;this.totals=totals;this.lastHistoryAudit=historyAudit;
+   const newest=eligible.at(-1);let event=null;
+   if(newest){const e=newest.source;event={...Object.fromEntries(['id','ageAtSnapshotMs',...intrinsicKeys].map(key=>[key,e[key]])),producer:'learned-rhythm',generation:frame.generation,analysisEpoch:s.analysisEpoch,kind:'mixed',rhythmKind:e.kind,strength:1,cueScaleMode:'fixed-cue-scale',sourceEstimatedAgeMs:newest.age,receivedAtPerformanceMs:metadata.receivedAtPerformanceMs,detectedPerformanceMs:now,sourceClock:Object.fromEntries(['kind','frequency','parentSnapshotQpc','sourceObservedQpc','parentReceiptQpc'].map(key=>[key,s.clock[key]])),sourceEndSampleIndex:s.endSampleIndex,workerInputEndSampleIndex:s.workerInputEndSampleIndex,sourceObservationAgeAtSnapshotMs:s.sourceObservationAgeMs,snapshotAgeMs:s.snapshotAgeMs,sourceAgeScope:'server estimate plus full browser request elapsed and time since receipt; QPC opaque'};}
+   return {event,resetReason:changed?'identity-change':null,delta:{...delta},historyAudit};
+  }catch(error){this.clearAvailability('invalid-metadata');this.status='stale';this.reason=error.message;return {event:null,resetReason:'invalid-metadata',invalidReason:error.message};}
+ }
+}

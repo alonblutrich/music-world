@@ -5,12 +5,24 @@
 <canvas id="world" aria-label="נוף תלת ממדי המגיב למדידות האודיו; אינו הקלטה"></canvas>
 <header class="top"><div><span class="eyebrow">MUSIC WORLD</span><h1>העולם שנבנה מהמוזיקה שלך</h1></div><span id="mode" class="mode">לא הופעל</span></header>
 <section class="control" aria-label="שליטה במקור האודיו">
- <div class="source"><span class="label">מקור המערכת</span><strong id="source">ממתין לחיבור מקומי</strong><p id="scope" class="scope">כל השמע בהתקן ברירת המחדל, כולל התראות ושיחות; לא מיקרופון.</p><p id="status" role="status" aria-live="polite">הנוף במנוחה. לכידת אודיו מתחילה רק בלחיצה.</p></div>
- <div class="buttons"><button id="start" disabled>התחלה</button><button id="stop" class="secondary" disabled>עצירה</button></div>
- <label class="motion-choice"><input id="calm-motion" type="checkbox"> תנועה רגועה</label><p class="flight-note">מעוף בסיסי גם בשקט; עוצמת האודיו מגבירה את העלייה והמהירות.</p>
- <p class="privacy">אודיו המערכת בלבד · ללא מיקרופון, הקלטה או העלאה</p>
+ <div class="source">
+  <div class="source-heading"><span class="label">מקור המערכת</span><strong id="source">ממתין לחיבור מקומי</strong></div>
+  <p id="scope" class="scope">כל השמע בהתקן ברירת המחדל, כולל התראות ושיחות; לא מיקרופון.</p>
+  <p id="status" role="status" aria-live="polite">הנוף במנוחה. לכידת אודיו מתחילה רק בלחיצה.</p>
+ </div>
+ <div class="dock-actions">
+  <div class="buttons"><button id="start" disabled>התחלה</button><button id="stop" class="secondary" disabled>עצירה</button></div>
+  <label class="environment-choice" for="environment">סביבה<select id="environment"><option value="valley">עמק ירוק</option><option value="night-city">עיר לילה</option><option value="coast">חוף בשקיעה</option></select></label>
+  <label class="motion-choice"><input id="calm-motion" type="checkbox"> תנועה רגועה</label>
+  <details class="diagnostics"><summary>בדיקת מקור</summary><div class="diagnostic-body">
+   <p>אם המקור שקט, אפשר להשמיע צליל בדיקה מלאכותי חלש בפלט המערכת. הוא אינו הוכחה למוזיקה של המשתמש.</p>
+   <button id="tone" class="secondary" disabled>צליל בדיקה חלש — 2 שניות</button><output id="diagnostic-status"></output>
+   <p class="flight-note">מעוף בסיסי גם בשקט; עוצמת האודיו מגבירה את העלייה והמהירות.</p>
+   <p id="response-description" class="scope">מצב התגובה יוצג לאחר חיבור. מדידות כלליות אינן זיהוי כלי נגינה.</p>
+   <p class="privacy">אודיו המערכת בלבד · ללא מיקרופון, הקלטה או העלאה</p>
+   <pre id="live-diagnostics" aria-label="מדידות בדיקה">אין נתונים</pre>
+  </div></details>
+ </div>
 </section>
-<details class="diagnostics"><summary>בדיקת מקור</summary><p>אם המקור שקט, אפשר להשמיע צליל בדיקה מלאכותי חלש בפלט המערכת. הוא אינו הוכחה למוזיקה של המשתמש.</p><button id="tone" class="secondary" disabled>צליל בדיקה חלש — 2 שניות</button><output id="diagnostic-status"></output><pre id="live-diagnostics" aria-label="מדידות בדיקה">אין נתונים</pre></details>
 <script type="module" src="/app.js"></script>
 </body></html>
-

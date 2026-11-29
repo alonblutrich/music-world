@@ -1,5 +1,72 @@
 using MusicWorld;
 using System.Runtime.InteropServices;
+if(args.Length==1&&args[0]=="--rhythm-suppression-checks"){await RhythmSuppressionChecks.Run();return;}
+if(args.Length==1&&args[0]=="--source-continuity-checks"){await ContinuousRhythmChecks.SourceContinuity();return;}
+if(args.Length==1&&args[0]=="--local-response-startup-checks")
+{
+    int count=0,learnedSelections=0,workerCreations=0;
+    void Assert(bool ok,string label){if(!ok)throw new InvalidOperationException(label);count++;Console.WriteLine("PASS "+label);}
+    var local=NormalResponseStartup.Select(new[]{"--urls","http://127.0.0.1:8765","--local-response","--environment=Development"},()=>{learnedSelections++;throw new IOException("Learned path must not be touched");});
+    Assert(local.LocalResponse&&local.Rhythm is null&&learnedSelections==0,"Local bypasses entire learned config/runtime/worker selection");
+    Assert(local.HostArguments.SequenceEqual(new[]{"--urls","http://127.0.0.1:8765","--environment=Development"}),"Strip only recognized option; preserve host args and order");
+    foreach(var invalid in new[]{new[]{"--local-response","--local-response"},new[]{"--local-response=true"},new[]{"--local-response:false"},new[]{"--LOCAL-RESPONSE"},new[]{"--local-response","false"}})
+    {bool rejected=false;try{NormalResponseStartup.Select(invalid,()=>{learnedSelections++;return null;});}catch(ArgumentException){rejected=true;}Assert(rejected&&learnedSelections==0,"Invalid/duplicate local form rejected before learned selection");}
+    var hostArgs=new[]{"--environment=Development"};var missing=NormalResponseStartup.Select(hostArgs,()=>{learnedSelections++;return null;});Assert(!missing.LocalResponse&&missing.Rhythm is null&&learnedSelections==1&&missing.HostArguments.SequenceEqual(hostArgs),"Default missing-config native behavior unchanged");
+    bool propagated=false;try{NormalResponseStartup.Select(Array.Empty<string>(),()=>throw new IOException("UNIQUE_LEARNED_FAILURE"));}catch(IOException e){propagated=e.Message=="UNIQUE_LEARNED_FAILURE";}Assert(propagated,"Default learned selection errors propagate without native fallback");
+    using var configured=new ZeroRhythmRuntime(()=>{workerCreations++;throw new InvalidOperationException("No worker in startup check");},new SystemRhythmClock());
+    var normal=NormalResponseStartup.Select(Array.Empty<string>(),()=>configured);Assert(!normal.LocalResponse&&ReferenceEquals(normal.Rhythm,configured)&&workerCreations==0&&configured.View("waiting",false).Model.State==RhythmModelState.Unloaded,"Default configured runtime preserved without worker initialization");
+    long clock=1000;var fakeSource=new FakeFactory();
+    using(var service=new CaptureService(fakeSource,()=>Interlocked.Read(ref clock),local.Rhythm))
+    {
+        var session=await service.Session();Assert(session.RhythmModel?.State==RhythmModelState.Unconfigured&&fakeSource.Starts==0&&workerCreations==0,"Local disclosure unconfigured; no automatic capture/worker");
+        var first=await service.Start(session.SessionId,session.Token,new(0,Guid.NewGuid().ToString()));Assert(first.State=="capturing"&&first.Generation==1&&fakeSource.Starts==1,"Managed local explicit Start unchanged");
+        long until=Environment.TickCount64+2000;while(Volatile.Read(ref fakeSource.Polls)==0){if(Environment.TickCount64>until)throw new TimeoutException("Fake source poll");await Task.Delay(2);}
+        fakeSource.Emit=false;var before=await service.Metrics(session.SessionId,session.Token,1);Interlocked.Exchange(ref clock,1250);var at=await service.Metrics(session.SessionId,session.Token,1);Interlocked.Exchange(ref clock,1251);var stale=await service.Metrics(session.SessionId,session.Token,1);
+        Assert(at.Signal!="stale"&&stale.Signal=="stale"&&stale.Seq==before.Seq,"Unchanged250/251ms stale boundary; no fabricated sequence");
+        var stop=await service.Stop(session.SessionId,session.Token,1);Assert(stop.State=="stopped"&&stop.Rms==0&&fakeSource.Disposals==1,"Explicit Stop releases/clears managed source");
+        await service.Start(session.SessionId,session.Token,new(1,Guid.NewGuid().ToString()));Interlocked.Add(ref clock,CaptureService.LeaseMs+1);
+        until=Environment.TickCount64+2000;while(Volatile.Read(ref fakeSource.Disposals)<2){if(Environment.TickCount64>until)throw new TimeoutException("Fake source lease");await Task.Delay(2);}
+        Assert((await service.Metrics(session.SessionId,session.Token,2)).State=="stopped"&&CaptureService.LeaseMs==2500,"Existing lease expiry unchanged");
+    }
+    Assert(workerCreations==0,"No learned worker/model ever constructed");
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{status="PASS_LOCAL_RESPONSE_STARTUP_POLICY",checks=count,workerCreations,actualWasapi=0,modelCalls=0,hostLaunches=0}));return;
+}
+if(args.Length==1&&args[0]=="--continuous-v2-checks"){ContinuousRhythmChecks.Run();return;}
+
+if(args.Length==1&&args[0]=="--normal-preview-startup-checks")
+{
+    int workerCreations=0,startupPolicyChecks=0;
+    foreach(bool configured in new[]{true,false})
+    {
+        using var runtime=new ZeroRhythmRuntime(()=>{Interlocked.Increment(ref workerCreations);throw new InvalidOperationException("Unexpected idle model creation");},new SystemRhythmClock(),configured);
+        var factory=new FakeFactory();using var service=new CaptureService(factory,rhythm:runtime);
+        var session=await service.Session();var frame=await service.Metrics(session.SessionId,session.Token,session.Generation);
+        if(factory.Starts!=0||workerCreations!=0||frame.RhythmStatus!=RhythmAvailability.Inactive||frame.RhythmV1 is not null||
+            session.RhythmModel?.State!=(configured?RhythmModelState.Unloaded:RhythmModelState.Unconfigured))
+            throw new InvalidOperationException("Normal preview idle policy");
+        startupPolicyChecks++;
+    }
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{status="PASS_NORMAL_PREVIEW_IDLE_POLICY",checks=startupPolicyChecks,workerCreations,modelCalls=0,captureStarts=0,
+        scope="Configured and unconfigured runtime with fake source, no BeginSession/host/WASAPI. Actual Program config selection reviewed separately."}));return;
+}
+
+if(args.Length==1&&args[0]=="--native-startup-checks")
+{
+    var startupFactory=new FakeFactory();
+    using var startupService=new CaptureService(startupFactory);
+    var session=await startupService.Session();
+    var frame=await startupService.Metrics(session.SessionId,session.Token,session.Generation);
+    if(startupFactory.Starts!=0||session.RhythmModel?.State!=RhythmModelState.Unconfigured||
+       frame.RhythmModel?.State!=RhythmModelState.Unconfigured||frame.RhythmStatus!=RhythmAvailability.Inactive||frame.RhythmV1 is not null)
+        throw new InvalidOperationException("Native default startup must be unconfigured/inactive without capture");
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{status="PASS_NATIVE_DEFAULT_SESSION_POLICY",modelState="unconfigured",captureStarts=startupFactory.Starts,modelCalls=0,scope="Managed fake source, no host/WASAPI/Python; entrypoint selection reviewed separately"}));
+    return;
+}
+
+if(args.Length==1&&args[0]=="--attack-only"){int total=await AttackChecks.Run();Console.WriteLine($"{total} existing managed attack assertions; no model/WASAPI");return;}
+if(args.Length==2&&args[0]=="--emit-rhythm-baseline-wire"){await BaselineWireChecks.Emit(args[1]);return;}
+if(args.Length==1&&args[0]=="--rhythm-only"){int total=await RhythmChecks.Run();Console.WriteLine($"{total} synthetic rhythm assertions; Python/model/WASAPI NOT RUN");return;}
+if(args.Length!=0)throw new ArgumentException("Unsupported public synthetic-check mode");
 int checks=0;
 void Check(bool value,string name){if(!value)throw new Exception("FAIL "+name);checks++;Console.WriteLine("PASS synthetic "+name);}
 async Task Reject(Func<Task> action,int status,string name){try{await action();throw new Exception("Expected refusal "+name);}catch(ApiException e){Check(e.Status==status,name);}}
@@ -97,6 +164,9 @@ try
     Marshal.WriteInt16(p,0,short.MinValue);var values=new float[1];new WaveFormat(48000,1,16,false).Decode(p,values);Check(values[0]==-1,"PCM16 decode signed bound");
 }
 finally{Marshal.FreeHGlobal(p);}
+checks+=await AttackChecks.Run();
+checks+=await RhythmChecks.Run();
+checks+=await BaselineWireChecks.Run();
 Console.WriteLine($"{checks} synthetic assertions; real WASAPI/browser capture NOT RUN");
 sealed class FakeFactory : ILoopbackFactory
 {
