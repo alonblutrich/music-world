@@ -176,6 +176,8 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
         if(signal=="silence")return new(RhythmAvailability.Silence,model,null);
         if(signal is "stale" or "waiting")return new(signal=="stale"?RhythmAvailability.Stale:RhythmAvailability.Priming,model,null);
         var s=Volatile.Read(ref source);var p=Volatile.Read(ref publication);long now=clock.Now;
+        // Ready can precede the first accepted source block, including after acquisition reset.
+        if(s.Observed==0&&s.End==0&&p is null)return new(availability==RhythmAvailability.Overload?availability:RhythmAvailability.Priming,model,null);
         if(s.Observed<=0||s.Observed>now||Elapsed(s.Observed,now)>250)return new(RhythmAvailability.Stale,model,null);
         if(p is null||p.Epoch!=s.Epoch||p.Revision!=s.Revision||p.Rate!=s.Rate||p.InputEnd<0||p.InputEnd>s.End)return new(availability==RhythmAvailability.Overload?availability:RhythmAvailability.Priming,model,null);
         double snapAge=Elapsed(p.Received,now),sourceAge=Elapsed(s.Observed,now);

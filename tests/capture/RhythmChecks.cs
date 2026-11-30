@@ -40,6 +40,25 @@ static class RhythmChecks
             runtime.BeginSession(1);using var tap=runtime.CreateSourceTap(48000,2);runtime.SetSourceSignal("sound");
             await Until(()=>runtime.View("sound",true).Model.State==RhythmModelState.Ready);
             Check(creations==1,"explicit supported source starts one fake worker only");
+            Check(runtime.View("sound",true) is {Status:RhythmAvailability.Priming,Snapshot:null,Model.State:RhythmModelState.Ready},"healthy Ready before first accepted input is Priming, not Stale");
+            Check(runtime.View("stale",true).Status==RhythmAvailability.Stale&&runtime.View("silence",true).Status==RhythmAvailability.Silence,"explicit stale/silence signal priority survives zero-input state");
+            long startupEpoch=runtime.NewEpoch(48000);
+            runtime.Observe(startupEpoch,48000,1,0);
+            Check(runtime.View("sound",true).Status==RhythmAvailability.Stale,"zero observation with nonzero source end remains Stale");
+            runtime.Observe(startupEpoch,48000,0,-1);
+            Check(runtime.View("sound",true).Status==RhythmAvailability.Stale,"negative observation is not an unstarted sentinel");
+            runtime.Observe(startupEpoch,48000,1,clock.Now+1);
+            Check(runtime.View("sound",true).Status==RhythmAvailability.Stale,"future observation remains Stale");
+            runtime.Observe(startupEpoch,48000,1,clock.Now);
+            Check(runtime.View("sound",true) is {Status:RhythmAvailability.Priming,Snapshot:null},"fresh input before first worker publication stays Priming");
+            clock.Advance(250);
+            Check(runtime.View("sound",true).Status==RhythmAvailability.Priming,"unpublished source at exact250ms remains in bound");
+            clock.Advance(1);
+            Check(runtime.View("sound",true).Status==RhythmAvailability.Stale,"unpublished source beyond250ms remains Stale");
+            runtime.NewEpoch(48000,RhythmAvailability.Overload);
+            Check(runtime.View("sound",true).Status==RhythmAvailability.Overload,"zero-input sentinel preserves Overload priority");
+            tap.Discontinuity();
+            Check(runtime.View("sound",true) is {Status:RhythmAvailability.Priming,Snapshot:null},"acquisition reset clears publication and awaits first new input without false Stale");
             async Task Feed(int packets=1)
             {
                 var stereo=new float[960];for(int i=0;i<480;i++){stereo[2*i]=.4f;stereo[2*i+1]=-.2f;}
