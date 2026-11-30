@@ -6,6 +6,8 @@ A Windows work-in-progress experiment that maps the default playback device's sy
 
 **Source checkpoint, not a finished release.** Rhythm accuracy, perceived musical flow, startup time and sustained normal operation remain open. Publishing this source does not establish smoothness, synchronization or customer acceptance.
 
+The current preview has varied, attached building masses and access roads aligned with the town layout. Matched views showed clearer building hierarchy and removal of the observed facade speckling through stable per-instance material selection. Calm motion remains available. These are scoped visual improvements, not full design acceptance.
+
 ## Run the public native path
 
 Requires Windows, Chrome with WebGL2 and **.NET SDK 9.0.321** already installed. The command file uses `C:\Program Files\dotnet\dotnet.exe`; it performs no SDK/package installation. [.NET 9 is out of support](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core); migration is separate work before wider use.
@@ -53,8 +55,17 @@ The public test selection excludes internal recorded-audio comparisons, fixed-ma
 
 ## Evidence and limits
 
-This checkpoint preserves a snapshot of ongoing development. Its source includes model-only/synthetic checks and browser diagnostics, but their presence is not proof they pass on this release copy. On this isolated release copy, `dev.cmd build` passed with SDK 9.0.321. After independent review corrected four mismatched test fixtures/expectations, the combined `dev.cmd test` passed: 131 default synthetic assertions, four additional managed startup/suppression/continuity modes, generated wire-fixture serialization, and all twelve selected Node checks on Node 24.22.3. The command checks the Node prerequisite and stops on failure. The original four red results remain part of the development history; their corrections did not change product code. These scoped synthetic/model checks are not browser, audio, GPU or musicality acceptance. Historical developer observations do not automatically transfer to this test selection.
+For the current preview, selected existing geometry, renderer and local-response checks passed, along with 36 portable observer checks. The observer now retains bounded work-timing evidence in both learned and local QA modes; this improves diagnostic coverage and does not fix presentation hitches. These checks are not browser, GPU, listening or musicality acceptance.
 
-A separate one-workstation observation of the same scene revision with user music recorded about 30.016 seconds, 1,801 RAF intervals and a 17 ms maximum interval in an active dedicated Chrome window. Calm mode changed movement. This is attributed browser-cadence/local-preview evidence, not an independent test of this sanitized source package or acoustic synchronization; previous 15-minute baseline evidence does not establish endurance of this scene. Previous experiments also established limited capture/control and browser response observations. They do not establish current visual acceptance, audio-to-display latency, GPU timing or continuous musical synchronization. Source-only model quality, internal event emission and CPU-submitted visual cues are different measurements. Known rhythm/generalization failures and gaps in sustained real-music operation remain; no universal FPS, long-session success or listening-quality claim is made here.
+The earlier release baseline passed `dev.cmd build` with SDK 9.0.321 and `dev.cmd test`: 131 default synthetic assertions, four additional managed modes, wire-fixture serialization and twelve selected Node checks on Node 24.22.3. That full build/test result is historical; it was not freshly rerun in full for this preview. The command checks the Node prerequisite and stops on failure.
 
-No binary release, automated CI badge, production-readiness claim or new license grant is asserted. The landscape banner/preview are illustrations of the project, not evidence of current musical synchronization.
+Matched visual observations showed a cleaner facade and more varied masses and roads. A one-workstation user-music observation reached the 15-minute target, but a later presentation gap detected through Stop failed the strict continuity check. A separate short music-input/direct-Stop check had a 19.1 ms maximum observed frame interval. It does not prove the hitch cause was fixed or establish another 15-minute pass. Browser RAF intervals are not GPU, physical display or acoustic timing.
+
+## Known limitations
+
+- **Intermittent presentation hitches remain open**, including in long-session observations.
+- **Percussion coverage and generalization remain open.** Beat/downbeat or native attack output does not establish instrument identity or consistently correct musical response.
+- Learned cold startup can be lengthy and requires the separately provisioned local-only assets described above. The public clone is not a portable learned-mode package.
+- Acoustic synchronization, full design acceptance and production readiness have not been established. Source-only model scores, internal event emission and CPU-submitted visual cues measure different things.
+
+No binary release, automated CI badge or new license grant is asserted. The landscape banner/preview are illustrations of the project, not evidence of current musical synchronization.
