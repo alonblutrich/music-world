@@ -2,12 +2,12 @@ using System.Numerics;
 [assembly:System.Runtime.CompilerServices.InternalsVisibleTo("MusicWorld.Checks")]
 namespace MusicWorld;
 // Bounded, in-memory, channel-power FFT. Bands are visual relative levels, not calibrated sound pressure.
-public sealed class AudioAnalysis(int sampleRate, int channels, Func<bool>? attackBudgetExceeded=null)
+public sealed class AudioAnalysis(int sampleRate, int channels, Func<bool>? attackBudgetExceeded=null, bool complexAdmission=false)
 {
     public const int Size = 1024;
     internal const string AttackCoefficientVersion="ATTACK-1-trained1-wide-highratio-low-excess-release-v1";
     internal Action<AttackHopObservation>? AttackObserver { set=>attack.Observer=value; }
-    readonly AttackAnalysis attack=new(sampleRate,channels,attackBudgetExceeded);
+    readonly AttackAnalysis attack=new(sampleRate,channels,attackBudgetExceeded,complexAdmission,Transform);
     readonly float[,] ring = new float[channels, Size];
     int position, count;
     double sum, peak; long samples;
@@ -22,7 +22,7 @@ public sealed class AudioAnalysis(int sampleRate, int channels, Func<bool>? atta
             for (int c = 0; c < channels; c++)
             {
                 float x = float.IsFinite(interleaved[i+c]) ? Math.Clamp(interleaved[i+c], -1, 1) : 0;
-                if(scan)attack.AddSample(c,x);
+                if(scan)attack.AddSample(c,x,float.IsFinite(interleaved[i+c]));
                 ring[c,position] = x; sum += x*x; peak = Math.Max(peak, Math.Abs(x)); samples++;
             }
             position = (position+1)%Size; count = Math.Min(Size,count+1);
@@ -75,25 +75,27 @@ sealed class AttackAnalysis
     int hopCount,rollingIndex,completeHops,packetFrames,releaseHops;
     bool packetEnabled=true,armed=true,latchLow,latchWide;
     Pending? pending;
+    readonly ComplexAttackAdmission? complex;
     internal Action<AttackHopObservation>? Observer;
     public long OverloadCount { get; private set; }
     public string Status { get; private set; }="priming";
     sealed class Pending(long onset,long peakEnd,double score,bool low,bool wide)
     { public long Onset=onset,PeakEnd=peakEnd;public double Score=score;public bool Low=low,Wide=wide;public int Subsequent; }
-    public AttackAnalysis(int rate,int channels,Func<bool>? budgetTest)
+    public AttackAnalysis(int rate,int channels,Func<bool>? budgetTest,bool complexAdmission,Action<Complex[]> transform)
     {
         this.rate=rate;this.channels=channels;this.budgetTest=budgetTest;
         hop=Math.Max(1,(int)Math.Round(rate*.002,MidpointRounding.AwayFromZero));warmup=(int)Math.Ceiling(rate*.5);
         refractory=(int)Math.Ceiling(rate*.140);retention=(int)Math.Ceiling(rate*.5);
         alphaL=1-Math.Exp(-2*Math.PI*180/rate);alphaH=1-Math.Exp(-2*Math.PI*1800/rate);slowAlpha=1-Math.Exp(-hop/(rate*.120));
         lpL=new double[channels];lpH=new double[channels];
+        if(complexAdmission&&(rate is 44100 or 48000)&&(channels is 1 or 2))complex=new(rate,channels,transform);
     }
     public void Reset()
     {
         if(++epoch>SafeInteger)throw new InvalidOperationException("Attack epoch exhausted");
         end=scanned=lastId=expired=overflow=0;lastOnset=-1;hopCount=rollingIndex=completeHops=releaseHops=0;
         Array.Clear(lpL);Array.Clear(lpH);Array.Clear(bucket);Array.Clear(slow);Array.Clear(previous);Array.Clear(latchedPeak);Array.Clear(rolling);
-        history.Clear();pending=null;armed=true;latchLow=latchWide=false;Status="priming";
+        complex?.Reset();history.Clear();pending=null;armed=true;latchLow=latchWide=false;Status="priming";
     }
     public void BeginAdd(){workStart=System.Diagnostics.Stopwatch.GetTimestamp();packetFrames=0;packetEnabled=true;if(Status=="overload")Status="priming";}
     bool BudgetHit()=>budgetTest?.Invoke()??System.Diagnostics.Stopwatch.GetElapsedTime(workStart).TotalMilliseconds>=4;
@@ -107,8 +109,9 @@ sealed class AttackAnalysis
         if(packetEnabled&&packetFrames%128==0&&BudgetHit())Exhaust();
         return packetEnabled;
     }
-    public void AddSample(int channel,float x)
+    public void AddSample(int channel,float x,bool finite)
     {
+        complex?.Sample(channel,x,finite,end);
         lpL[channel]+=alphaL*(x-lpL[channel]);lpH[channel]+=alphaH*(x-lpH[channel]);
         double l=lpL[channel],m=lpH[channel]-l,h=x-lpH[channel];
         bucket[0]+=l*l;bucket[1]+=m*m;bucket[2]+=h*h;
@@ -116,7 +119,7 @@ sealed class AttackAnalysis
     public void EndFrame(bool scan)
     {
         if(++end>SafeInteger)throw new InvalidOperationException("Attack source index exhausted");packetFrames++;
-        if(!scan)return;scanned++;hopCount++;
+        if(!scan){complex?.Gap(end);return;}scanned++;hopCount++;
         if(hopCount==hop){EvaluateHop();hopCount=0;Array.Clear(bucket);}
     }
     public void EndAdd(){if(packetEnabled&&BudgetHit())Exhaust();}
@@ -152,7 +155,7 @@ sealed class AttackAnalysis
         {
             armed=false;latchLow=low;latchWide=wide;latchedPeak[0]=lowExcess;latchedPeak[1]=fast[1]+fast[2];releaseHops=0;
             long onset=end-hop;
-            if(lastOnset<0||onset-lastOnset>=refractory){pending=new Pending(onset,end,score,low,wide);started=true;}
+            if(lastOnset<0||onset-lastOnset>=refractory||(pending is null&&complex?.TryAdmit(end)==true)){pending=new Pending(onset,end,score,low,wide);started=true;}
         }
         if(pending is {} p&&!started)
         {

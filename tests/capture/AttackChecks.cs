@@ -127,6 +127,57 @@ public static class AttackChecks
         }
         return count;
     }
+    public static int ComplexAdmission()
+    {
+        int count=0;void Check(bool ok,string label){if(!ok)throw new Exception("FAIL complex admission "+label);count++;Console.WriteLine("PASS complex admission "+label);}
+        var args=new[]{"--urls","http://127.0.0.1:8765","--native-complex-admission","--local-response"};
+        var startup=NormalResponseStartup.Select(args,()=>throw new Exception("Local mode must not load learned runtime"));
+        Check(startup.ComplexAdmission&&startup.LocalResponse&&startup.HostArguments.SequenceEqual(args.Take(2)),"Explicit option stripped; existing host/local options preserved");
+        Check(!NormalResponseStartup.Select([],()=>null).ComplexAdmission,"Default remains OFF");
+        foreach(var invalid in new[]{new[]{"--native-complex-admission","--native-complex-admission"},new[]{"--native-complex-admission=true"},new[]{"--NATIVE-COMPLEX-ADMISSION"},new[]{"--native-complex-admission","false"},new[]{"--native-complex-admission:1"}})
+        {
+            bool refused=false;try{NormalResponseStartup.Select(invalid,()=>throw new Exception("Invalid option reached runtime"));}catch(ArgumentException){refused=true;}
+            Check(refused,"Malformed/duplicate opt-in rejected before runtime selection");
+        }
+        float[] packet=new float[960];
+        List<AttackEventV1> Burst(AudioAnalysis analysis)
+        {
+            var events=new Dictionary<(long,long),AttackEventV1>();
+            for(int number=0;number<160;number++)
+            {
+                for(int f=0;f<480;f++)
+                {
+                    double t=(number*480+f)/48000.0,x=0;
+                    foreach(double onset in new[]{.55,.62,1.05}){double age=t-onset;if(age>=0&&age<.08)x+=.5*Math.Sin(2*Math.PI*70*age)*Math.Exp(-age/.018);}
+                    packet[2*f]=(float)x;packet[2*f+1]=(float)-x;
+                }
+                analysis.Add(packet);
+                if(number%5==4){var snapshot=analysis.Take()!.AttackSnapshot!;foreach(var e in snapshot.Events)events.TryAdd((snapshot.AnalysisEpoch,e.Id),e);}
+            }
+            return events.Values.ToList();
+        }
+        var baseline=Burst(new AudioAnalysis(48000,2,()=>false));
+        var enabled=new AudioAnalysis(48000,2,()=>false,complexAdmission:true);var actual=Burst(enabled);
+        Check(baseline.Count==2&&actual.Count==3,"Sequential real producer preserves baseline2 and recovers burst3");
+        Check(actual[1].OnsetSampleIndex==29856&&actual[1].ConfirmationEndSampleIndex==30144,"Frozen causal admission/confirmation preserved");
+        enabled.Reset();var replay=Burst(enabled);
+        Check(replay.Select(e=>(e.Id,e.OnsetSampleIndex,e.PeakWindowEndSampleIndex,e.ConfirmationEndSampleIndex,e.Kind,e.Strength)).SequenceEqual(actual.Select(e=>(e.Id,e.OnsetSampleIndex,e.PeakWindowEndSampleIndex,e.ConfirmationEndSampleIndex,e.Kind,e.Strength))),"Reset clears complex history and reproduces semantic sequence");
+        int calls=0;bool inject=true;
+        var exhausted=new AudioAnalysis(48000,2,()=>inject&&++calls==2,complexAdmission:true);
+        exhausted.Add(new float[960]);var overload=exhausted.Take()!;
+        Check(overload.AttackStatus=="overload"&&overload.AttackOverloadCount==1&&overload.AttackSnapshot!.AnalysisEpoch==2&&overload.AttackSnapshot.Events.Count==0,"Existing work exhaustion atomically clears pending/history and increments epoch");
+        inject=false;for(int i=0;i<50;i++)exhausted.Add(new float[960]);
+        Check(exhausted.Take()!.AttackStatus=="available","Cold continuity required after overload");
+        var unsupported=new AudioAnalysis(48000,3,()=>false,complexAdmission:true);unsupported.Add(new float[1440]);
+        Check(unsupported.Take()!.AttackSnapshot!.EndSampleIndex==480,"Unsupported channels keep original path");
+        bool incomplete=false;try{enabled.Add(new float[3]);}catch(ArgumentException){incomplete=true;}
+        Check(incomplete,"Incomplete frame refused before mutation");
+        // This pass uses the actual Stopwatch guard, including cold first-call/JIT work. No timing override.
+        var real=new AudioAnalysis(48000,2,complexAdmission:true);var guarded=Burst(real);var final=real.Take();
+        Check(guarded.All(e=>e.OnsetSampleIndex<e.PeakWindowEndSampleIndex&&e.PeakWindowEndSampleIndex<=e.ConfirmationEndSampleIndex),"Real4ms path retains valid issued event ordering");
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{mode="actual-stopwatch-4ms",events=guarded.Count,scope="Synthetic burst only; whole fixed-source equivalence remains separate"}));
+        return count;
+    }
     sealed class SnapshotFactory:ILoopbackFactory
     {
         Analysis current;public Analysis Current{get=>Volatile.Read(ref current);set=>Volatile.Write(ref current,value);}

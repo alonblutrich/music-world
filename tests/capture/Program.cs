@@ -63,6 +63,7 @@ if(args.Length==1&&args[0]=="--native-startup-checks")
     return;
 }
 
+if(args.Length==1&&args[0]=="--complex-admission-checks"){Console.WriteLine($"{AttackChecks.ComplexAdmission()} complex admission assertions; no model/WASAPI");return;}
 if(args.Length==1&&args[0]=="--attack-only"){int total=await AttackChecks.Run();Console.WriteLine($"{total} existing managed attack assertions; no model/WASAPI");return;}
 if(args.Length==2&&args[0]=="--emit-rhythm-baseline-wire"){await BaselineWireChecks.Emit(args[1]);return;}
 if(args.Length==1&&args[0]=="--rhythm-only"){int total=await RhythmChecks.Run();Console.WriteLine($"{total} synthetic rhythm assertions; Python/model/WASAPI NOT RUN");return;}

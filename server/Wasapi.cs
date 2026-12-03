@@ -1,10 +1,10 @@
 using System.Runtime.InteropServices;
 namespace MusicWorld;
 
-public sealed class WasapiFactory(IRhythmRuntime? rhythm=null) : ILoopbackFactory
+public sealed class WasapiFactory(IRhythmRuntime? rhythm=null,bool complexAdmission=false) : ILoopbackFactory
 {
     public DeviceInfo Probe() => WasapiLoopback.Probe();
-    public ILoopback Start() => new WasapiLoopback(rhythm);
+    public ILoopback Start() => new WasapiLoopback(rhythm,complexAdmission);
 }
 // All methods, including final release, are called by CaptureService's single MTA worker.
 public sealed class WasapiLoopback : ILoopback
@@ -19,7 +19,7 @@ public sealed class WasapiLoopback : ILoopback
         try { e=CreateEnumerator(); e.GetDefaultAudioEndpoint(0,1,out d); return Describe(d); }
         finally { Release(d); Release(e); }
     }
-    public WasapiLoopback(IRhythmRuntime? rhythm=null)
+    public WasapiLoopback(IRhythmRuntime? rhythm=null,bool complexAdmission=false)
     {
         IntPtr mix=IntPtr.Zero;
         try
@@ -29,7 +29,7 @@ public sealed class WasapiLoopback : ILoopback
             var iid=typeof(IAudioClient).GUID; endpoint.Activate(ref iid,23,IntPtr.Zero,out var obj); client=(IAudioClient)obj;
             client.GetMixFormat(out mix); format=WaveFormat.Read(mix);
             Device=Device with { SampleRate=format.SampleRate, Channels=format.Channels };
-            analysis=new AudioAnalysis(format.SampleRate,format.Channels);
+            analysis=new AudioAnalysis(format.SampleRate,format.Channels,complexAdmission:complexAdmission);
             rhythmTap=rhythm?.CreateSourceTap(format.SampleRate,format.Channels);
             scratch=new float[checked(format.SampleRate*format.Channels/2)];
             Guid session=Guid.Empty; client.Initialize(0,0x20000,1_000_000,0,mix,ref session);
