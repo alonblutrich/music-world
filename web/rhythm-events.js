@@ -2,6 +2,7 @@
 const safe=(n,min=0)=>Number.isSafeInteger(n)&&n>=min;
 const age=n=>Number.isFinite(n)&&n>=0;
 const states=new Set(['unconfigured','unloaded','preparing','ready','error']);
+const modelErrorCodes=new Set(['worker-initialization','worker-reset','worker-input-lag','worker-protocol']);
 const statuses=new Set(['inactive','preparing','priming','available','silence','stale','overload','unsupported','error','limit']);
 const counters=['rawEventsObserved','silenceRejected','staleRejected','cancelledRejected','futureRejected','sourceResets','queueOverflows'];
 const qpc=value=>typeof value==='string'&&value.length>0&&value.length<=32&&/^\d+$/.test(value);
@@ -21,8 +22,8 @@ function modelView(model){
  requireValue(model.protocolVersion===2&&model.analysisMode==='continuous'&&model.maxAnalysisFrames===null&&model.maxFeatureIndex===1439999,'model-capability');
  requireValue((model.warmupMs===null||age(model.warmupMs))&&(model.error===null||typeof model.error==='string'),'model-bounds');
  for(const key of counters)requireValue(safe(model[key]),'model-counter');
- // Deliberately omit provider/error strings: diagnostics need no local model paths or free-form errors.
- return {...Object.fromEntries(['state','warmupMs','protocolVersion','analysisMode','maxAnalysisFrames','maxFeatureIndex',...counters].map(key=>[key,model[key]])),...workerView(model)};
+ // Retain only a fixed error code; omit provider and all free-form error strings.
+ return {errorCode:model.error===null?null:modelErrorCodes.has(model.error)?model.error:'unknown',...Object.fromEntries(['state','warmupMs','protocolVersion','analysisMode','maxAnalysisFrames','maxFeatureIndex',...counters].map(key=>[key,model[key]])),...workerView(model)};
 }
 const suppressionReasons=new Set(['source-silence','source-cancelled','source-future','source-stale','publication-revision','snapshot-age','snapshot-cancelled','snapshot-future']);
 // Independent audit only: never changes cue eligibility or substitutes aggregate rejection counts.
