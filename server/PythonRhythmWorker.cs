@@ -15,10 +15,26 @@ internal sealed class PythonRhythmWorker(string configPath,IRhythmClock clock):I
     public RhythmInitialization? Initialization=>Volatile.Read(ref initialization);
     public RhythmWorkerState? State=>Volatile.Read(ref state);
     WorkerMemorySample lastPushMemorySample;
+    public WorkerCpuSample LastPushCpuSample=>lastPushCpuSample;
+    WorkerCpuSample lastPushCpuSample;
     public WorkerMemorySample LastPushMemorySample=>lastPushMemorySample; // same service-thread read, never an OS query
     internal static RhythmWorkerMemory MeasureMemoryTimed(IRhythmClock clock,Func<RhythmWorkerMemory> measure,out WorkerMemorySample sample)
     {
         long started=clock.Now;try{return measure();}finally{sample=new(started,clock.Now);}
+    }
+    // Optional evidence: failures never replace the existing memory/producer decision.
+    internal static WorkerCpuSample MeasureCpuTimed(IRhythmClock clock,Func<long> measure)
+    {
+        long start=0,end=0,ticks=0;int status=1;
+        try
+        {
+            start=clock.Now;
+            try{ticks=measure();}catch{status=2;}
+            end=clock.Now;
+            if(start<=0||end<start||ticks<0)status=3;
+        }
+        catch{status=3;}
+        return new(start,end,ticks,status);
     }
     void SampleMemory(bool force=false)
     {
@@ -26,7 +42,7 @@ internal sealed class PythonRhythmWorker(string configPath,IRhythmClock clock):I
         if(force||memoryAt==0||(now-memoryAt)*1000.0/clock.Frequency>=500)
         {
             WorkerMemorySample sample=default;
-            try{Volatile.Write(ref memory,MeasureMemoryTimed(clock,()=>job.Measure(process),out sample));memoryAt=now;}
+            try{Volatile.Write(ref memory,MeasureMemoryTimed(clock,()=>job.Measure(process),out sample));memoryAt=now;lastPushCpuSample=MeasureCpuTimed(clock,()=>process.TotalProcessorTime.Ticks);}
             finally{lastPushMemorySample=sample;}
         }
     }
@@ -105,7 +121,7 @@ internal sealed class PythonRhythmWorker(string configPath,IRhythmClock clock):I
     public void Idle(){using var reply=Exchange(new{op="idle"},ReadOnlySpan<byte>.Empty,2000,out _);Schema(reply.RootElement,"op");if(reply.RootElement.GetProperty("op").GetString()!="idle")throw new InvalidDataException();Volatile.Write(ref state,null);SampleMemory(true);}
     public WorkerRhythmReply Push(MonoRhythmBlock b)
     {
-        lastPushMemorySample=default;
+        lastPushMemorySample=default;lastPushCpuSample=default;
         if(!clockVerified)throw new InvalidDataException();
         byte[] pcm=MemoryMarshal.AsBytes(b.Buffer.AsSpan(0,b.Count)).ToArray();b.Dispose();
         try

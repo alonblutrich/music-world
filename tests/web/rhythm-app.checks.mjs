@@ -2,7 +2,7 @@
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';
 import {RhythmEventConsumer} from '../../web/rhythm-events.js';import {AttackEventConsumer} from '../../web/attack-events.js';import {OnsetPulse} from '../../web/onset.js';import {MusicApi as ActualMusicApi} from '../../web/api.js';
-let inputLagFixture=null;
+let inputLagFixture=null;const inputLagTerminals=[];
 if(process.argv.length>2){
  assert.equal(process.argv.length,6);assert.equal(process.argv[2],'--input-lag-fixture');assert.equal(process.argv[4],'--sha');
  const bytes=fs.readFileSync(process.argv[3]);assert(bytes.length<=65536);assert.equal(createHash('sha256').update(bytes).digest('hex').toUpperCase(),process.argv[5]);
@@ -85,10 +85,19 @@ try{
     assert.equal(x.read('rhythmConsumer.status'),'error');
     x.diagnosticsTick();const parse=()=>JSON.parse(x.get('live-diagnostics').textContent.slice(x.get('live-diagnostics').textContent.indexOf('{')));
     const compact=parse().learnedRhythmState.runtimeTiming;
-    assert.equal(compact.status,'available');assert.equal(compact.qpcFrequency,1000);assert.equal(compact.fault.branch,expectedBranch);assert.equal(compact.fault.previousServices.length,8);
+    assert.equal(compact.status,'available');assert.equal(compact.qpcFrequency,1000);assert.equal(compact.fault.branch,expectedBranch);assert.equal(compact.fault.previousServices.length,name==='tooOld'?64:1);
     const guardNow=compact.fault.ageGuardNowQpc??compact.fault.futureGuardNowQpc;
     const signedMs=Number(BigInt(guardNow)-BigInt(compact.fault.observedQpc))*1000/compact.qpcFrequency;
     assert.equal(signedMs,name==='tooOld'?302:-1,'actual evaluated guard operands retain signed age');
+    assert.equal(compact.fault.cpuTicksPerSecond,10000000);
+    assert.equal(compact.fault.coverage.status,name==='tooOld'?'COVERED':'UNKNOWN');
+    assert.equal(compact.fault.coverage.coversFailedObservation,name==='tooOld');
+    if(name==='tooOld'){
+     const samples=compact.fault.cpuSamples;assert.equal(samples.length,4);
+     assert.equal(Number(BigInt(samples[2].sampleStartQpc)-BigInt(samples[1].sampleEndQpc)),4297);
+     assert.equal(Number(BigInt(samples[3].totalProcessorTicks)-BigInt(samples[0].totalProcessorTicks))*1000/compact.fault.cpuTicksPerSecond,984.375);
+     assert.equal(compact.maxCpuQueryMs,3);assert.equal(compact.maxServiceMemorySampleMs,2);
+    }
     const service=compact.fault.previousServices[0];
     assert.equal(Number(BigInt(service.workerEmitQpc)-BigInt(service.workerInputQpc))*1000/compact.qpcFrequency,5);
     assert.equal(Number(BigInt(service.memorySampleEndQpc)-BigInt(service.memorySampleStartQpc))*1000/compact.qpcFrequency,2);
@@ -100,10 +109,20 @@ try{
     x.api.stop=async()=>{x.api.running=false;x.api.onState('stopped','stopped');};
     await x.handlers.get('stop:click')();clock+=1001;x.diagnosticsTick();
     const terminal=JSON.parse(JSON.stringify(parse()));assert.deepEqual(terminal.learnedRhythmState.model.runtimeTiming,compact,'Stop/terminal JSON capture preserves first fault');
-    const text=JSON.stringify(terminal);assert(!text.includes('private-provider'));assert(!text.includes('fixture-header'));
+    const text=JSON.stringify(terminal);assert(!text.includes('private-provider'));assert(!text.includes('fixture-header'));inputLagTerminals.push({name,terminal});
    }finally{x.api.dispose();}
   }
-  for(const mutate of [r=>delete r.qpcFrequency,r=>r.qpcFrequency=0,r=>r.maxCompletedServiceMs=Infinity,r=>r.privatePath='must-not-leak',r=>r.fault.previousServices.push(r.fault.previousServices[0]),r=>r.fault.branch=3,r=>r.fault.observedQpc='90071992547409930x',r=>r.fault.previousServices[0].token='must-not-leak']){
+  {
+   const x=await boot(model('preparing'));
+   try{
+    x.api.running=true;x.api.lastFresh=clock;const p=wire();p.rhythmModel=structuredClone(inputLagFixture.tooOld);p.rhythmStatus='error';p.rhythmV1=null;
+    p.rhythmModel.runtimeTiming.cpuQueryFailures=1;p.rhythmModel.runtimeTiming.fault.cpuAvailability='unavailable';p.rhythmModel.runtimeTiming.fault.cpuStatus=2;p.rhythmModel.runtimeTiming.fault.cpuSamples=p.rhythmModel.runtimeTiming.fault.cpuSamples.slice(0,3);
+    deliverActual(x.api,p);x.diagnosticsTick();
+    const timing=x.read('rhythmConsumer.model.runtimeTiming');assert.equal(timing.status,'available');assert.equal(timing.fault.cpuAvailability,'unavailable');assert.equal(timing.fault.cpuStatus,2);
+    assert.equal(x.read('rhythmConsumer.status'),'error');assert.equal(x.world.events.length,0);
+   }finally{x.api.dispose();}
+  }
+  for(const mutate of [r=>delete r.qpcFrequency,r=>r.qpcFrequency=0,r=>r.maxCompletedServiceMs=Infinity,r=>r.privatePath='must-not-leak',r=>r.fault.previousServices.push(r.fault.previousServices[0]),r=>r.fault.branch=3,r=>r.fault.observedQpc='90071992547409930x',r=>r.fault.previousServices[0].token='must-not-leak',r=>r.fault.cpuSamples.push(r.fault.cpuSamples[0]),r=>r.fault.cpuSamples[0].totalProcessorTicks='secret',r=>r.fault.coverage.coversFailedObservation=false,r=>r.fault.previousServices[0].framesAfter=3]){
    const x=await boot(model('preparing'));
    try{x.api.running=true;x.api.lastFresh=clock;const p=wire();p.rhythmModel=structuredClone(inputLagFixture.tooOld);mutate(p.rhythmModel.runtimeTiming);p.rhythmStatus='error';p.rhythmV1=null;deliverActual(x.api,p);assert.equal(x.read('rhythmConsumer.status'),'error');assert.equal(x.world.events.length,0);x.diagnosticsTick();const text=x.get('live-diagnostics').textContent;assert(text.includes('unavailable'));assert(!text.includes('must-not-leak'));}finally{x.api.dispose();}
   }
@@ -160,3 +179,11 @@ try{
  console.log(JSON.stringify({nativeMaterialAppChecks:['default off no native consumption','strict1 flag','actual original shared receipt and independent epochs','native invalid isolation','no preparing fallback/fence replay','global error/Stop clears both'],scope:'Actual app/MusicApi/consumers, stub renderer; no live evidence'}));
  console.log(JSON.stringify({actualApiCurrentDisclosureChecks:chainCases,scope:'Actual MusicApi handshake/request(fakefetch)/remember/validate/consume + actual app and consumers; stub world. No network/browser/model/audio. Local packets require cachedfalse AND current zero-local unconfigured contract/inactive/rhythmV1null.'}));
 }finally{for(const[k,d]of Object.entries(chainSaved)){if(d)Object.defineProperty(globalThis,k,d);else delete globalThis[k];}}
+
+// Bounded constructed fixture output for the existing private transfer-codec proof; never a live capture.
+if(inputLagFixture){
+ const bytes=Buffer.from(JSON.stringify({schema:'constructed-actual-app-timing-v1',terminals:inputLagTerminals}));
+ assert(bytes.length<=767666);
+ fs.writeFileSync(process.argv[3]+'.app-terminals.json',bytes,{flag:'wx'});
+ console.log('PASS actual app terminal fixture retained for existing transfer codec; bytes='+bytes.length);
+}

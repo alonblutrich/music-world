@@ -130,22 +130,33 @@ static class ContinuousRhythmChecks
         count+=TimingChecks();
         Console.WriteLine(JsonSerializer.Serialize(new{status="PASS_CONTINUOUS_V2_CHEAP",checks=count,modelCalls=0,hosts=0,audio=0}));return count;
     }
+    static RhythmModelInfo InputLagExample(bool future,bool leftClipped=false,bool failCpu=false)
+    {
+        const long origin=long.MaxValue-100_000; // Exact opaque strings beyond JavaScript integer range.
+        int count=future||leftClipped?1:64;
+        var tracker=new RhythmTimingTracker(1000,1);
+        for(int i=0;i<count;i++)
+        {
+            bool sampled=i is 0 or 7 or 50 or 63;
+            tracker.Complete(new RhythmServiceStamp{Epoch=2,Start=i*10,End=i*10+10,Observed=origin+990+i*100,Enqueue=origin+991+i*100,
+                Dequeue=origin+1000+i*100,PrePush=origin+1001+i*100,Send=origin+1002+i*100,Input=origin+1003+i*100,Emit=origin+1008+i*100,
+                Receipt=origin+1010+i*100,Returned=origin+1018+i*100,Finished=origin+1019+i*100,MemoryStart=sampled?origin+1011+i*100:0,MemoryEnd=sampled?origin+1013+i*100:0,
+                FramesBefore=i/2,FramesAfter=(i+1)/2,PushReturned=true,Validated=true,
+                Cpu=sampled?new WorkerCpuSample(origin+1014+i*100,origin+1017+i*100,10_000_000+i*156_250,failCpu&&i==63?2:1):default});
+        }
+        long observed=origin+(future?2302:leftClipped?999:10000),dequeue=origin+(future?2300:leftClipped?1299:10300);
+        long guardA=dequeue+1,guardB=dequeue+2;
+        var pool=new MonoRhythmPool(441);using var block=new MonoRhythmBlock(pool,pool.Rent()!,441,2,44100,count*10,observed,observed+1);
+        block.StampEnqueue(observed+2,tracker);tracker.Submitted(4);tracker.Dequeued(block,dequeue);
+        var clock=new SequenceClock(guardA,guardB);
+        if(!ZeroRhythmRuntime.InputLag(clock,observed,out long first,out long second))throw new Exception("Actual guard fixture must fault");
+        var timing=tracker.FreezeFault(block,dequeue,first,second,4,new RhythmSource(2,44100,count*10+1000,guardA-10,1,0,true));
+        return new RhythmModelInfo("private-provider-must-not-survive",RhythmModelState.Error,15,"worker-input-lag",8,0,0,0,0,2,0,RuntimeTiming:timing);
+    }
     public static void EmitInputLagWire(string output)
     {
-        const long origin=9_007_199_254_740_993; // Must survive JSON beyond JS exact Number range.
-        RhythmModelInfo Example(bool future)
-        {
-            var tracker=new RhythmTimingTracker(1000,1);
-            for(int i=0;i<8;i++)tracker.Complete(new RhythmServiceStamp{Epoch=2,Start=i*10,End=i*10+10,Dequeue=origin+1000+i*100,PrePush=origin+1001+i*100,Send=origin+1002+i*100,Input=origin+1003+i*100,Emit=origin+1008+i*100,Receipt=origin+1010+i*100,Returned=origin+1014+i*100,Finished=origin+1015+i*100,MemoryStart=origin+1011+i*100,MemoryEnd=origin+1013+i*100,PushReturned=true,Validated=true});
-            long observed=origin+(future?2302:2000),tap=origin+(future?2298:2001),enqueue=origin+(future?2299:2002);
-            var pool=new MonoRhythmPool(441);using var block=new MonoRhythmBlock(pool,pool.Rent()!,441,2,44100,5292,observed,tap);block.StampEnqueue(enqueue,tracker);tracker.Submitted(4);tracker.Dequeued(block,origin+2300);
-            var clock=new SequenceClock(origin+2301,origin+2302);
-            if(!ZeroRhythmRuntime.InputLag(clock,observed,out long first,out long second))throw new Exception("Actual guard fixture must fault");
-            var timing=tracker.FreezeFault(block,origin+2300,first,second,4,new RhythmSource(2,44100,6000,origin+2290,1,0,true));
-            if(timing.QpcFrequency!=1000||timing.Fault?.Branch!=(future?1:2))throw new Exception("Actual fault fixture binding");
-            return new RhythmModelInfo("private-provider-must-not-survive",RhythmModelState.Error,15,"worker-input-lag",8,0,0,0,0,2,0,RuntimeTiming:timing);
-        }
-        var bytes=JsonSerializer.SerializeToUtf8Bytes(new{schema="synthetic-server-input-lag-v1",tooOld=Example(false),future=Example(true)},new JsonSerializerOptions(JsonSerializerDefaults.Web){WriteIndented=true});
+        // One maximum64-row shape plus the distinct one-row future branch, within the EXISTING64KiB fixture cap.
+        var bytes=JsonSerializer.SerializeToUtf8Bytes(new{schema="synthetic-server-input-lag-v1",tooOld=InputLagExample(false),future=InputLagExample(true)},new JsonSerializerOptions(JsonSerializerDefaults.Web));
         if(bytes.Length>65536)throw new Exception("Bounded timing fixture");
         using var file=new FileStream(output,FileMode.CreateNew,FileAccess.Write,FileShare.None);file.Write(bytes);file.Flush(true);
         Console.WriteLine("ACTUAL_SERVER_INPUT_LAG_DTO_SERIALIZED no model/audio/process");
@@ -165,16 +176,32 @@ static class ContinuousRhythmChecks
         var sentinel=new InvalidOperationException("measure sentinel");WorkerMemorySample failureSample=default;
         try{PythonRhythmWorker.MeasureMemoryTimed(measuredClock,()=>{calls++;measuredClock.Advance(17);throw sentinel;},out failureSample);throw new Exception("Expected measure failure");}
         catch(InvalidOperationException e){Check(ReferenceEquals(e,sentinel)&&calls==2&&failureSample.End-failureSample.Start==17);}
+        var cpu=PythonRhythmWorker.MeasureCpuTimed(measuredClock,()=>{measuredClock.Advance(3);return 123456789L;});
+        Check(cpu.Status==1&&cpu.Ticks==123456789&&cpu.End-cpu.Start==3);
+        var cpuFailed=PythonRhythmWorker.MeasureCpuTimed(measuredClock,()=>{measuredClock.Advance(7);throw sentinel;});
+        Check(cpuFailed.Status==2&&cpuFailed.End-cpuFailed.Start==7); // Optional query failure did NOT throw.
+        var cpuInvalid=PythonRhythmWorker.MeasureCpuTimed(measuredClock,()=>-1);Check(cpuInvalid.Status==3);
+        var maxShape=InputLagExample(false).RuntimeTiming!;
+        Check(maxShape.Fault!.PreviousServices.Count==64&&maxShape.Fault.Coverage is {Status:"COVERED",Contiguous:true,CoversFailedObservation:true});
+        Check(maxShape.Fault.PreviousServices[1].FramesAfter-maxShape.Fault.PreviousServices[1].FramesBefore==1&&maxShape.Fault.PreviousServices[0].FramesAfter==0);
+        Check(maxShape.Fault.CpuSamples is {Count:4}&&maxShape.Fault.CpuAvailability=="available"&&maxShape.Fault.CpuTicksPerSecond==10_000_000&&maxShape.QpcFrequency==1000);
+        var samples=maxShape.Fault.CpuSamples!;
+        Check(long.Parse(samples[2].SampleStartQpc)-long.Parse(samples[1].SampleEndQpc)==4297); // Actual irregular gap, not a500ms promise.
+        Check(maxShape.MaxServiceMemorySampleMs==2&&maxShape.MaxCpuQueryMs==3);
+        Check(InputLagExample(true).RuntimeTiming!.Fault!.Coverage is {Status:"UNKNOWN",CoversFailedObservation:false});
+        Check(InputLagExample(false,true).RuntimeTiming!.Fault!.Coverage is {Status:"LEFT_CLIPPED",CoversFailedObservation:false});
+        var unavailableCpu=InputLagExample(false,false,true).RuntimeTiming!;
+        Check(unavailableCpu.Fault is {CpuAvailability:"unavailable",CpuStatus:2}&&unavailableCpu.Fault.CpuSamples!.Count==3&&unavailableCpu.CpuQueryFailures==1);
         // Direct actual accumulator: fixed ring wrap and immutable pre-cleanup snapshot.
         var tracker=new RhythmTimingTracker(1000,7);
-        for(int i=0;i<12;i++)tracker.Complete(new RhythmServiceStamp{Epoch=2,Start=i*10,End=i*10+10,Dequeue=1000+i*100,PrePush=1001+i*100,Send=1002+i*100,Input=1003+i*100,Emit=1008+i*100,Receipt=1010+i*100,Returned=1014+i*100,Finished=1015+i*100,MemoryStart=1011+i*100,MemoryEnd=1013+i*100,PushReturned=true,Validated=i!=11,ResetAttempted=i==0});
+        for(int i=0;i<70;i++)tracker.Complete(new RhythmServiceStamp{Epoch=2,Start=i*10,End=i*10+10,Dequeue=1000+i*100,PrePush=1001+i*100,Send=1002+i*100,Input=1003+i*100,Emit=1008+i*100,Receipt=1010+i*100,Returned=1014+i*100,Finished=1015+i*100,MemoryStart=1011+i*100,MemoryEnd=1013+i*100,PushReturned=true,Validated=i!=69,ResetAttempted=i==0});
         var pool=new MonoRhythmPool(441);using var b=new MonoRhythmBlock(pool,pool.Rent()!,441,2,44100,5292,2000,2001);b.StampEnqueue(2002,tracker);
         tracker.Submitted(4);tracker.Dequeued(b,2300);
         var frozen=tracker.FreezeFault(b,2300,2301,2302,4,new RhythmSource(2,44100,6000,2290,1,0,true));
         Check(frozen.QpcFrequency==1000);
         Check(frozen.MaxObservedToTapEntryMs==1&&frozen.MaxTapEntryToEnqueueAttemptMs==1&&frozen.MaxEnqueueAttemptToDequeueMs==298);
-        Check(frozen.CompletedServiceAttempts==12&&frozen.ServiceRowsOmitted==4&&frozen.Fault!.PreviousServices.Count==8);
-        Check(frozen.Fault!.PreviousServices[0].Start==40&&frozen.Fault.PreviousServices[7].Start==110&&!frozen.Fault.PreviousServices[7].ReplyValidated);
+        Check(frozen.CompletedServiceAttempts==70&&frozen.ServiceRowsOmitted==6&&frozen.Fault!.PreviousServices.Count==64);
+        Check(frozen.Fault!.PreviousServices[0].Start==60&&frozen.Fault.PreviousServices[63].Start==690&&!frozen.Fault.PreviousServices[63].ReplyValidated);
         Check(frozen.Fault.Branch==2&&frozen.Fault.ObservedQpc=="2000"&&frozen.Fault.TapEntryQpc=="2001"&&frozen.Fault.EnqueueAttemptQpc=="2002"&&frozen.Fault.DequeueQpc=="2300"&&frozen.Fault.FutureGuardNowQpc=="2301"&&frozen.Fault.AgeGuardNowQpc=="2302");
         Check(frozen.MaxCompletedServiceMs==15&&frozen.MaxWorkerInputToEmitMs==5&&frozen.MaxReceiptToPushReturnMs==4&&frozen.MaxServiceMemorySampleMs==2);
         var future=tracker.FreezeFault(b,2300,1999,0,4,new RhythmSource(2,44100,6000,2290,1,0,true));Check(future.Fault is {Branch:1,AgeGuardNowQpc:null,FutureGuardNowQpc:"1999"});
@@ -182,7 +209,7 @@ static class ContinuousRhythmChecks
         string before=JsonSerializer.Serialize(frozen,new JsonSerializerOptions(JsonSerializerDefaults.Web));tracker.Complete(new RhythmServiceStamp{Epoch=3,Start=999,End=1000,Dequeue=3000,Finished=3020});b.Dispose();
         Check(before==JsonSerializer.Serialize(frozen,new JsonSerializerOptions(JsonSerializerDefaults.Web)));
         using(var json=JsonDocument.Parse(before))
-        {var row=json.RootElement.GetProperty("fault");Check(row.GetProperty("observedQpc").ValueKind==JsonValueKind.String&&row.GetProperty("previousServices").GetArrayLength()==8);Check(!before.Contains("NaN")&&!before.Contains("Infinity")&&!before.Contains("buffer",StringComparison.OrdinalIgnoreCase));}
+        {var row=json.RootElement.GetProperty("fault");Check(row.GetProperty("observedQpc").ValueKind==JsonValueKind.String&&row.GetProperty("previousServices").GetArrayLength()==64);Check(!before.Contains("NaN")&&!before.Contains("Infinity")&&!before.Contains("buffer",StringComparison.OrdinalIgnoreCase));}
         // Actual SourceTap/runtime forwarding, no worker process or model. Same source values/order/count.
         var parityClock=new TimingClock();var parityWorker=new TimingWorker(parityClock,false);
         using(var runtime=new ZeroRhythmRuntime(()=>parityWorker,parityClock))
@@ -191,7 +218,7 @@ static class ContinuousRhythmChecks
             var stereo=Enumerable.Range(0,441*12).SelectMany(_=>new[]{.25f,.75f}).ToArray();tap.Add(stereo,parityClock.Now);Until(()=>Volatile.Read(ref parityWorker.Calls)==12&&runtime.View("waiting",true).Model.RuntimeTiming!.CompletedServiceAttempts==12);
             Check(parityWorker.Ends.SequenceEqual(Enumerable.Range(1,12).Select(i=>(long)i*441))&&parityWorker.Values.All(v=>v==.5f)&&parityWorker.Values.Count==441*12);
             var t=runtime.View("waiting",true).Model.RuntimeTiming!;Check(t.FirstSource is {Epoch:1,Start:0,End:441,ObservedQpc:"10000",TapEntryQpc:"10000",EnqueueAttemptQpc:"10000",DequeueQpc:"10000"});
-            Check(t.SubmittedBlocks==12&&t.DequeuedBlocks==12&&t.CompletedServiceAttempts==12&&t.Fault is null&&t.MaxReservedQueueDepth<=32&&t.ServiceRowsOmitted==4);
+            Check(t.SubmittedBlocks==12&&t.DequeuedBlocks==12&&t.CompletedServiceAttempts==12&&t.Fault is null&&t.MaxReservedQueueDepth<=32&&t.ServiceRowsOmitted==0);
             Check(parityWorker.LastReply is {InputEnd:5292,Frames:4,LastId:0}&&runtime.View("waiting",true).Model.QueueOverflows==0);
             runtime.Stop();int prior=parityWorker.Calls;tap.Add(stereo,parityClock.Now);Check(parityWorker.Calls==prior&&runtime.View("waiting",false).Snapshot is null);
         }

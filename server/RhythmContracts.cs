@@ -52,12 +52,14 @@ public interface IRhythmRuntime:IDisposable
 // API-only bounded timing evidence. QPC values are opaque decimal strings, not browser clocks.
 public sealed record RhythmServiceTiming(long Epoch,long Start,long End,string? DequeueQpc,string? PrePushQpc,string? ParentSendQpc,
     string? WorkerInputQpc,string? WorkerEmitQpc,string? ParentReceiptQpc,string? PushReturnQpc,string? ServiceFinallyQpc,
-    string? MemorySampleStartQpc,string? MemorySampleEndQpc,bool ResetAttempted,bool PushReturned,bool ReplyValidated);
+    string? MemorySampleStartQpc,string? MemorySampleEndQpc,bool ResetAttempted,bool PushReturned,bool ReplyValidated,string? ObservedQpc=null,string? EnqueueAttemptQpc=null,long? FramesBefore=null,long? FramesAfter=null);
+public sealed record RhythmServiceCoverage(string Status,bool Contiguous,bool CoversFailedObservation,int RetainedRows,string? OldestDequeueQpc);
+public sealed record RhythmCpuTiming(long Epoch,long SourceEnd,long Frames,string SampleStartQpc,string SampleEndQpc,string TotalProcessorTicks);
 public sealed record RhythmInputLagFault(int Branch,long Epoch,long Start,long End,long SourceEpoch,long SourceEnd,string? SourceObservedQpc,
     int ReservedAfterDequeue,string? ObservedQpc,string? TapEntryQpc,string? EnqueueAttemptQpc,string? DequeueQpc,
-    string? FutureGuardNowQpc,string? AgeGuardNowQpc,IReadOnlyList<RhythmServiceTiming> PreviousServices);
+    string? FutureGuardNowQpc,string? AgeGuardNowQpc,IReadOnlyList<RhythmServiceTiming> PreviousServices,RhythmServiceCoverage? Coverage=null,string CpuAvailability="unavailable",int CpuStatus=0,long CpuTicksPerSecond=TimeSpan.TicksPerSecond,IReadOnlyList<RhythmCpuTiming>? CpuSamples=null);
 public sealed record RhythmSourceTiming(long Epoch,long Start,long End,string? ObservedQpc,string? TapEntryQpc,string? EnqueueAttemptQpc,string? DequeueQpc);
 public sealed record RhythmRuntimeTiming(long Generation,long SubmittedBlocks,long DequeuedBlocks,long CompletedServiceAttempts,long ServiceRowsOmitted,
     long MaxReservedQueueDepth,double MaxObservedToTapEntryMs,double MaxTapEntryToEnqueueAttemptMs,double MaxEnqueueAttemptToDequeueMs,
     double MaxCompletedServiceMs,double MaxWorkerInputToEmitMs,double MaxEmitToReceiptMs,double MaxReceiptToPushReturnMs,
-    long ServiceMemorySamples,double MaxServiceMemorySampleMs,long InvalidTimingIntervals,bool CounterSaturated,RhythmInputLagFault? Fault,RhythmSourceTiming? FirstSource,long? QpcFrequency=null);
+    long ServiceMemorySamples,double MaxServiceMemorySampleMs,long InvalidTimingIntervals,bool CounterSaturated,RhythmInputLagFault? Fault,RhythmSourceTiming? FirstSource,long? QpcFrequency=null,long ServiceCpuSamples=0,long CpuQueryFailures=0,double MaxCpuQueryMs=0);

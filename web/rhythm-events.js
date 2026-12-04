@@ -23,18 +23,19 @@ function runtimeTimingView(value,generation){
  const unavailable=reason=>Object.freeze({status:'unavailable',reason});
  if(value===undefined||value===null)return unavailable('missing');
  const shape=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
- const counterKeys=['generation','submittedBlocks','dequeuedBlocks','completedServiceAttempts','serviceRowsOmitted','maxReservedQueueDepth','serviceMemorySamples','invalidTimingIntervals'];
- const msKeys=['maxObservedToTapEntryMs','maxTapEntryToEnqueueAttemptMs','maxEnqueueAttemptToDequeueMs','maxCompletedServiceMs','maxWorkerInputToEmitMs','maxEmitToReceiptMs','maxReceiptToPushReturnMs','maxServiceMemorySampleMs'];
+ const counterKeys=['generation','submittedBlocks','dequeuedBlocks','completedServiceAttempts','serviceRowsOmitted','maxReservedQueueDepth','serviceMemorySamples','invalidTimingIntervals','serviceCpuSamples','cpuQueryFailures'];
+ const msKeys=['maxObservedToTapEntryMs','maxTapEntryToEnqueueAttemptMs','maxEnqueueAttemptToDequeueMs','maxCompletedServiceMs','maxWorkerInputToEmitMs','maxEmitToReceiptMs','maxReceiptToPushReturnMs','maxServiceMemorySampleMs','maxCpuQueryMs'];
  const sourceKeys=['epoch','start','end','observedQpc','tapEntryQpc','enqueueAttemptQpc','dequeueQpc'];
  const faultNumbers=['branch','epoch','start','end','sourceEpoch','sourceEnd','reservedAfterDequeue'];
  const faultClocks=['sourceObservedQpc','observedQpc','tapEntryQpc','enqueueAttemptQpc','dequeueQpc','futureGuardNowQpc','ageGuardNowQpc'];
- const serviceClocks=['dequeueQpc','prePushQpc','parentSendQpc','workerInputQpc','workerEmitQpc','parentReceiptQpc','pushReturnQpc','serviceFinallyQpc','memorySampleStartQpc','memorySampleEndQpc'];
+ const serviceClocks=['dequeueQpc','prePushQpc','parentSendQpc','workerInputQpc','workerEmitQpc','parentReceiptQpc','pushReturnQpc','serviceFinallyQpc','memorySampleStartQpc','memorySampleEndQpc','observedQpc','enqueueAttemptQpc'];
  const serviceFlags=['resetAttempted','pushReturned','replyValidated'];
  const clock=v=>v===null||typeof v==='string'&&/^[1-9][0-9]{0,18}$/.test(v)&&(v.length<19||v<='9223372036854775807');
+ const cpuTicks=v=>typeof v==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(v)&&(v.length<19||v<='9223372036854775807');
  const pick=(v,keys)=>Object.fromEntries(keys.map(k=>[k,v[k]]));
  try{
   const keys=[...counterKeys,...msKeys,'counterSaturated','fault','firstSource','qpcFrequency'];
-  if(!shape(value,keys)||!counterKeys.every(k=>safe(value[k]))||!msKeys.every(k=>age(value[k]))||typeof value.counterSaturated!=='boolean'||!safe(value.qpcFrequency,1)||value.generation!==generation||value.maxReservedQueueDepth>32)return unavailable('invalid');
+  if(!shape(value,keys)||!counterKeys.every(k=>safe(value[k]))||!msKeys.every(k=>age(value[k]))||typeof value.counterSaturated!=='boolean'||!safe(value.qpcFrequency,1)||value.generation!==generation||value.maxReservedQueueDepth>32||value.cpuQueryFailures>value.serviceCpuSamples)return unavailable('invalid');
   let firstSource=null,fault=null;
   if(value.firstSource!==null){
    const v=value.firstSource;
@@ -43,19 +44,43 @@ function runtimeTimingView(value,generation){
   }
   if(value.fault!==null){
    const v=value.fault;
-   if(!shape(v,[...faultNumbers,...faultClocks,'previousServices'])||!faultNumbers.every(k=>safe(v[k]))||![1,2].includes(v.branch)||v.end<v.start||v.reservedAfterDequeue>33||!faultClocks.every(k=>clock(v[k]))||!Array.isArray(v.previousServices)||v.previousServices.length>8)return unavailable('invalid');
+   if(!shape(v,[...faultNumbers,...faultClocks,'previousServices','coverage','cpuAvailability','cpuStatus','cpuTicksPerSecond','cpuSamples'])||!faultNumbers.every(k=>safe(v[k]))||![1,2].includes(v.branch)||v.end<v.start||v.reservedAfterDequeue>33||!faultClocks.every(k=>clock(v[k]))||!Array.isArray(v.previousServices)||v.previousServices.length>64)return unavailable('invalid');
    if(v.observedQpc===null||v.futureGuardNowQpc===null||(v.branch===1?v.ageGuardNowQpc!==null:v.ageGuardNowQpc===null))return unavailable('invalid');
    const previousServices=[];
    for(const row of v.previousServices){
-    const rowKeys=['epoch','start','end',...serviceClocks,...serviceFlags];
-    if(!shape(row,rowKeys)||!['epoch','start','end'].every(k=>safe(row[k]))||row.end<row.start||!serviceClocks.every(k=>clock(row[k]))||!serviceFlags.every(k=>typeof row[k]==='boolean'))return unavailable('invalid');
+    const rowKeys=['epoch','start','end',...serviceClocks,...serviceFlags,'framesBefore','framesAfter'];
+    if(!shape(row,rowKeys)||!['epoch','start','end'].every(k=>safe(row[k]))||row.end<row.start||!serviceClocks.every(k=>clock(row[k]))||!serviceFlags.every(k=>typeof row[k]==='boolean')||
+      !['framesBefore','framesAfter'].every(k=>row[k]===null||safe(row[k]))||(row.pushReturned&&(row.framesBefore===null||row.framesAfter===null||row.framesAfter<row.framesBefore||row.framesAfter-row.framesBefore>1)))return unavailable('invalid');
     previousServices.push(Object.freeze(pick(row,rowKeys)));
    }
-   fault=Object.freeze({...pick(v,[...faultNumbers,...faultClocks]),previousServices:Object.freeze(previousServices)});
+   const c=v.coverage,coverageKeys=['status','contiguous','coversFailedObservation','retainedRows','oldestDequeueQpc'];
+   if(!shape(c,coverageKeys)||!['COVERED','LEFT_CLIPPED','UNKNOWN'].includes(c.status)||typeof c.contiguous!=='boolean'||typeof c.coversFailedObservation!=='boolean'||c.retainedRows!==previousServices.length||!clock(c.oldestDequeueQpc))return unavailable('invalid');
+   const oldest=previousServices[0]?.dequeueQpc??null;
+   const ordered=values=>values.every(x=>x!==null)&&values.every((x,i)=>i===0||BigInt(x)>=BigInt(values[i-1]));
+   let contiguous=previousServices.length>0&&previousServices.every(r=>r.epoch===v.epoch&&r.pushReturned&&r.replyValidated&&r.end>r.start&&r.framesBefore!==null&&r.framesAfter!==null&&
+     ordered([r.observedQpc,r.enqueueAttemptQpc,r.dequeueQpc,r.prePushQpc,r.parentSendQpc,r.workerInputQpc,r.workerEmitQpc,r.parentReceiptQpc,r.pushReturnQpc,r.serviceFinallyQpc]));
+   for(let i=1;i<previousServices.length;i++)contiguous&&=previousServices[i-1].end===previousServices[i].start&&previousServices[i-1].framesAfter===previousServices[i].framesBefore&&ordered([previousServices[i-1].serviceFinallyQpc,previousServices[i].dequeueQpc]);
+   if(previousServices.length)contiguous&&=previousServices.at(-1).end===v.start&&ordered([previousServices.at(-1).serviceFinallyQpc,v.dequeueQpc]);
+   const known=oldest!==null&&ordered([v.observedQpc,v.dequeueQpc,v.futureGuardNowQpc,v.ageGuardNowQpc]),covers=contiguous&&known&&BigInt(oldest)<=BigInt(v.observedQpc);
+   const expected=!contiguous||!known?'UNKNOWN':covers?'COVERED':'LEFT_CLIPPED';
+   if(c.oldestDequeueQpc!==oldest||c.contiguous!==contiguous||c.coversFailedObservation!==covers||c.status!==expected)return unavailable('invalid');
+   if(!['available','unavailable'].includes(v.cpuAvailability)||!safe(v.cpuStatus)||v.cpuStatus>4||v.cpuTicksPerSecond!==10000000||!Array.isArray(v.cpuSamples)||v.cpuSamples.length>4||
+     (v.cpuAvailability==='available')!==(v.cpuStatus===1)||v.cpuStatus===1&&v.cpuSamples.length===0)return unavailable('invalid');
+   const cpuSamples=[],cpuKeys=['epoch','sourceEnd','frames','sampleStartQpc','sampleEndQpc','totalProcessorTicks'];
+   for(const row of v.cpuSamples){
+    if(!shape(row,cpuKeys)||!['epoch','sourceEnd','frames'].every(k=>safe(row[k]))||!['sampleStartQpc','sampleEndQpc'].every(k=>clock(row[k])&&row[k]!==null)||!cpuTicks(row.totalProcessorTicks)||BigInt(row.sampleEndQpc)<BigInt(row.sampleStartQpc))return unavailable('invalid');
+    const before=cpuSamples.at(-1);
+    if(before&&(BigInt(row.sampleStartQpc)<BigInt(before.sampleEndQpc)||BigInt(row.totalProcessorTicks)<BigInt(before.totalProcessorTicks)))return unavailable('invalid');
+    cpuSamples.push(Object.freeze(pick(row,cpuKeys)));
+   }
+   // Counters are cumulative across ALL owned-process threads. These samples are not
+   // per-service CPU durations, fixed-cadence guarantees, or wall-minus-CPU estimates.
+   fault=Object.freeze({...pick(v,[...faultNumbers,...faultClocks,'cpuAvailability','cpuStatus','cpuTicksPerSecond']),previousServices:Object.freeze(previousServices),coverage:Object.freeze(pick(c,coverageKeys)),cpuSamples:Object.freeze(cpuSamples)});
   }
   return Object.freeze({status:'available',...pick(value,[...counterKeys,...msKeys,'counterSaturated','qpcFrequency']),firstSource,fault});
  }catch{return unavailable('invalid');}
 }
+
 function modelView(model,generation){
  requireValue(model&&states.has(model.state)&&typeof model.provider==='string'&&model.provider.length<=128,'model');
  requireValue(model.protocolVersion===2&&model.analysisMode==='continuous'&&model.maxAnalysisFrames===null&&model.maxFeatureIndex===1439999,'model-capability');

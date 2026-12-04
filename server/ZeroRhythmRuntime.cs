@@ -14,6 +14,7 @@ internal interface IRhythmWorker:IDisposable
     RhythmInitialization? Initialization=>null;
     RhythmWorkerState? State=>null;
     WorkerMemorySample LastPushMemorySample=>default;
+    WorkerCpuSample LastPushCpuSample=>default;
     void Initialize();
     void Reset(long epoch,int sampleRate);
     WorkerRhythmReply Push(MonoRhythmBlock block);
@@ -43,18 +44,23 @@ internal sealed record RhythmPublication(long Generation,long Epoch,int Rate,lon
 
 // Primitive, bounded observer only. No PCM, raw events, per-hop JSON, I/O or behavioral gates.
 internal readonly record struct WorkerMemorySample(long Start,long End);
+// CPU ticks are cumulative TimeSpan ticks (100ns), never QPC ticks; status0 missing/1 available/2 query-failed/3 invalid-clock/4 backwards.
+internal readonly record struct WorkerCpuSample(long Start,long End,long Ticks,int Status);
 internal struct RhythmServiceStamp
 {
-    public long Epoch,Start,End,Dequeue,PrePush,Send,Input,Emit,Receipt,Returned,Finished,MemoryStart,MemoryEnd;
+    public long Epoch,Start,End,Observed,Enqueue,Dequeue,PrePush,Send,Input,Emit,Receipt,Returned,Finished,MemoryStart,MemoryEnd,FramesBefore,FramesAfter;
+    public WorkerCpuSample Cpu;
     public bool ResetAttempted,PushReturned,Validated;
-    internal readonly RhythmServiceTiming Wire()=>new(Epoch,Start,End,Q(Dequeue),Q(PrePush),Q(Send),Q(Input),Q(Emit),Q(Receipt),Q(Returned),Q(Finished),Q(MemoryStart),Q(MemoryEnd),ResetAttempted,PushReturned,Validated);
+    internal readonly RhythmServiceTiming Wire()=>new(Epoch,Start,End,Q(Dequeue),Q(PrePush),Q(Send),Q(Input),Q(Emit),Q(Receipt),Q(Returned),Q(Finished),Q(MemoryStart),Q(MemoryEnd),ResetAttempted,PushReturned,Validated,Q(Observed),Q(Enqueue),FramesBefore>=0?FramesBefore:null,FramesAfter>=0?FramesAfter:null);
     internal static string? Q(long n)=>n>0?n.ToString(System.Globalization.CultureInfo.InvariantCulture):null;
 }
 internal sealed class RhythmTimingTracker(long frequency,long generation)
 {
     const long Safe=9_007_199_254_740_991;readonly long timingFrequency=frequency>0?frequency:1;
     long firstEpoch,firstStart,firstEnd,firstObserved,firstTap,firstEnqueue,firstDequeue;
-    readonly RhythmServiceStamp[] services=new RhythmServiceStamp[8];int next,retained;
+    readonly RhythmServiceStamp[] services=new RhythmServiceStamp[64];int next,retained;
+    readonly RhythmCpuTiming[] cpuSamples=new RhythmCpuTiming[4];int cpuNext,cpuRetained,cpuStatus;
+    long cpuAttempts,cpuFailures,cpuQuery,lastCpuTicks=-1;
     long submitted,dequeued,completed,maxReserved,observedTap,tapEnqueue,enqueueDequeue,service,worker,receipt,post,memorySamples,memory,invalid=frequency>0?0:1,saturated;
     static void Maximum(ref long value,long candidate){long old;while(candidate>(old=Interlocked.Read(ref value))&&Interlocked.CompareExchange(ref value,candidate,old)!=old){}}
     void Count(ref long value){long old;do{old=Interlocked.Read(ref value);if(old>=Safe){Interlocked.Exchange(ref saturated,1);return;}}while(Interlocked.CompareExchange(ref value,old+1,old)!=old);}
@@ -71,21 +77,54 @@ internal sealed class RhythmTimingTracker(long frequency,long generation)
     internal void Complete(in RhythmServiceStamp row)
     {
         // Worker-thread sole writer. The fixed ring is copied ONLY on the input-lag fault.
-        services[next]=row;next=(next+1)%8;retained=Math.Min(8,retained+1);Count(ref completed);
+        services[next]=row;next=(next+1)%64;retained=Math.Min(64,retained+1);Count(ref completed);
         Interval(ref service,row.Dequeue,row.Finished);
         if(row.PushReturned){Interval(ref worker,row.Input,row.Emit);Interval(ref receipt,row.Emit,row.Receipt);Interval(ref post,row.Receipt,row.Returned);}
         if(row.MemoryStart>0){Count(ref memorySamples);Interval(ref memory,row.MemoryStart,row.MemoryEnd);}
+        if(row.Cpu.Status!=0)
+        {
+            Count(ref cpuAttempts);cpuStatus=row.Cpu.Status;
+            if(row.Cpu.Start>0&&row.Cpu.End>=row.Cpu.Start)Maximum(ref cpuQuery,row.Cpu.End-row.Cpu.Start);
+            if(cpuStatus==1&&row.Cpu.Ticks<lastCpuTicks)cpuStatus=4;
+            if(cpuStatus==1)
+            {
+                lastCpuTicks=row.Cpu.Ticks;
+                cpuSamples[cpuNext]=new(row.Epoch,row.End,Math.Max(0,row.FramesAfter),QRequired(row.Cpu.Start),QRequired(row.Cpu.End),row.Cpu.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                cpuNext=(cpuNext+1)%4;cpuRetained=Math.Min(4,cpuRetained+1);
+            }
+            else Count(ref cpuFailures);
+        }
     }
     double Ms(ref long ticks)=>Interlocked.Read(ref ticks)*1000.0/timingFrequency;
+    static string QRequired(long value)=>value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    internal static RhythmServiceCoverage Coverage(IReadOnlyList<RhythmServiceTiming> rows,long epoch,long failedStart,long failedObserved,long dequeue,long futureNow,long ageNow)
+    {
+        static bool Ordered(params string?[] values)
+        {
+            long before=0;
+            foreach(string? value in values){if(!long.TryParse(value,out long n)||n<=0||n<before)return false;before=n;}
+            return true;
+        }
+        bool contiguous=rows.Count>0&&rows.All(r=>r.Epoch==epoch&&r.PushReturned&&r.ReplyValidated&&r.End>r.Start&&
+            r.FramesBefore is >=0&&r.FramesAfter>=r.FramesBefore&&r.FramesAfter-r.FramesBefore<=1&&
+            Ordered(r.ObservedQpc,r.EnqueueAttemptQpc,r.DequeueQpc,r.PrePushQpc,r.ParentSendQpc,r.WorkerInputQpc,r.WorkerEmitQpc,r.ParentReceiptQpc,r.PushReturnQpc,r.ServiceFinallyQpc));
+        for(int i=1;i<rows.Count;i++)contiguous&=rows[i-1].End==rows[i].Start&&rows[i-1].FramesAfter==rows[i].FramesBefore&&Ordered(rows[i-1].ServiceFinallyQpc,rows[i].DequeueQpc);
+        if(rows.Count>0)contiguous&=rows[^1].End==failedStart&&Ordered(rows[^1].ServiceFinallyQpc,RhythmServiceStamp.Q(dequeue));
+        string? oldest=rows.Count>0?rows[0].DequeueQpc:null;
+        bool known=long.TryParse(oldest,out long first)&&first>0&&failedObserved>0&&failedObserved<=dequeue&&dequeue<=futureNow&&futureNow<=ageNow;
+        bool covers=contiguous&&known&&first<=failedObserved;
+        return new(!contiguous||!known?"UNKNOWN":covers?"COVERED":"LEFT_CLIPPED",contiguous,covers,rows.Count,oldest);
+    }
     internal RhythmRuntimeTiming View(RhythmInputLagFault? fault=null)=>new(generation,Interlocked.Read(ref submitted),Interlocked.Read(ref dequeued),Interlocked.Read(ref completed),
-        Math.Max(0,Interlocked.Read(ref completed)-8),Interlocked.Read(ref maxReserved),Ms(ref observedTap),Ms(ref tapEnqueue),Ms(ref enqueueDequeue),
-        Ms(ref service),Ms(ref worker),Ms(ref receipt),Ms(ref post),Interlocked.Read(ref memorySamples),Ms(ref memory),Interlocked.Read(ref invalid),Interlocked.Read(ref saturated)!=0,fault,Volatile.Read(ref firstDequeue)>0?new(firstEpoch,firstStart,firstEnd,RhythmServiceStamp.Q(firstObserved),RhythmServiceStamp.Q(firstTap),RhythmServiceStamp.Q(firstEnqueue),RhythmServiceStamp.Q(firstDequeue)):null,frequency>0?frequency:null);
+        Math.Max(0,Interlocked.Read(ref completed)-64),Interlocked.Read(ref maxReserved),Ms(ref observedTap),Ms(ref tapEnqueue),Ms(ref enqueueDequeue),
+        Ms(ref service),Ms(ref worker),Ms(ref receipt),Ms(ref post),Interlocked.Read(ref memorySamples),Ms(ref memory),Interlocked.Read(ref invalid),Interlocked.Read(ref saturated)!=0,fault,Volatile.Read(ref firstDequeue)>0?new(firstEpoch,firstStart,firstEnd,RhythmServiceStamp.Q(firstObserved),RhythmServiceStamp.Q(firstTap),RhythmServiceStamp.Q(firstEnqueue),RhythmServiceStamp.Q(firstDequeue)):null,frequency>0?frequency:null,Interlocked.Read(ref cpuAttempts),Interlocked.Read(ref cpuFailures),Ms(ref cpuQuery));
     internal RhythmRuntimeTiming FreezeFault(MonoRhythmBlock b,long dequeue,long futureNow,long ageNow,int reserved,RhythmSource source)
     {
-        var copy=new RhythmServiceTiming[retained];for(int i=0;i<retained;i++)copy[i]=services[(next-retained+i+8)%8].Wire();
+        var copy=new RhythmServiceTiming[retained];for(int i=0;i<retained;i++)copy[i]=services[(next-retained+i+64)%64].Wire();
+        var cpu=new RhythmCpuTiming[cpuRetained];for(int i=0;i<cpuRetained;i++)cpu[i]=cpuSamples[(cpuNext-cpuRetained+i+4)%4];
         var fault=new RhythmInputLagFault(b.Observed>futureNow?1:2,b.Epoch,b.Start,b.End,source.Epoch,source.End,RhythmServiceStamp.Q(source.Observed),reserved,
             RhythmServiceStamp.Q(b.Observed),RhythmServiceStamp.Q(b.TapEntry),RhythmServiceStamp.Q(b.EnqueueAttempt),RhythmServiceStamp.Q(dequeue),
-            RhythmServiceStamp.Q(futureNow),RhythmServiceStamp.Q(ageNow),Array.AsReadOnly(copy));
+            RhythmServiceStamp.Q(futureNow),RhythmServiceStamp.Q(ageNow),Array.AsReadOnly(copy),Coverage(copy,b.Epoch,b.Start,b.Observed,dequeue,futureNow,ageNow),cpuStatus==1?"available":"unavailable",cpuStatus,TimeSpan.TicksPerSecond,Array.AsReadOnly(cpu));
         return View(fault);
     }
 }
@@ -252,7 +291,7 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
                 if(!queue.TryDequeue(out var block)){wake.WaitOne(25);continue;}
                 Interlocked.Decrement(ref queued);
                 var tracker=block.Timing;long dequeue=clock.Now;tracker?.Dequeued(block,dequeue);
-                var stamp=new RhythmServiceStamp{Epoch=block.Epoch,Start=block.Start,End=block.End,Dequeue=dequeue};IRhythmWorker? serviceWorker=null;
+                var stamp=new RhythmServiceStamp{Epoch=block.Epoch,Start=block.Start,End=block.End,Observed=block.Observed,Enqueue=block.EnqueueAttempt,Dequeue=dequeue,FramesBefore=-1,FramesAfter=-1};IRhythmWorker? serviceWorker=null;
                 try
                 {
                     if(!CanAccept||block.Epoch!=Volatile.Read(ref source).Epoch)continue;
@@ -265,7 +304,7 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
                     } // Existing source-stale bound; no replay of an old queue.
                     if(childEpoch!=block.Epoch)
                     {stamp.ResetAttempted=true;worker!.Reset(block.Epoch,block.Rate);childEpoch=block.Epoch;lastId=lastFrames=expired=overflow=0;history.Clear();suppressed.Clear();}
-                    idleSent=false;serviceWorker=worker;stamp.PrePush=clock.Now;var reply=worker!.Push(block);stamp.Returned=clock.Now;stamp.PushReturned=true;
+                    idleSent=false;serviceWorker=worker;stamp.FramesBefore=lastFrames;stamp.PrePush=clock.Now;var reply=worker!.Push(block);stamp.Returned=clock.Now;stamp.PushReturned=true;stamp.FramesAfter=reply.Frames;
                     stamp.Send=reply.ParentSendQpc;stamp.Input=reply.InputQpc;stamp.Emit=reply.EmitQpc;stamp.Receipt=reply.ParentReceiptQpc;
                     ValidateReply(reply,block,clock.Frequency,lastId,lastFrames);stamp.Validated=true;lastFrames=reply.Frames;
                     if(!CanAccept||block.Epoch!=Volatile.Read(ref source).Epoch)
@@ -301,7 +340,7 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
                     block.Dispose();
                     if(stamp.PrePush>0||stamp.ResetAttempted)
                     {
-                        var sample=serviceWorker?.LastPushMemorySample??default;stamp.MemoryStart=sample.Start;stamp.MemoryEnd=sample.End;
+                        var sample=serviceWorker?.LastPushMemorySample??default;stamp.MemoryStart=sample.Start;stamp.MemoryEnd=sample.End;stamp.Cpu=serviceWorker?.LastPushCpuSample??default;
                         stamp.Finished=clock.Now;tracker?.Complete(stamp);
                     }
                 }
