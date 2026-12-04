@@ -52,6 +52,11 @@ test('bounded model error codes preserve error cue-blocking and Stop; free-form 
  const healthy=new RhythmEventConsumer();const good=take(healthy,make());assert(good.event);assert.equal(healthy.diagnostics().model.errorCode,null,'explicit null error remains no reported error');assert.equal(healthy.diagnostics().status,'available');for(const value of [undefined,42,{}]){const p=unavailable('error');p.rhythmModel=model('error');if(value===undefined)delete p.rhythmModel.error;else p.rhythmModel.error=value;const r=take(new RhythmEventConsumer(),p);assert.equal(r.event,null);assert.equal(r.resetReason,'invalid-metadata');assert.equal(r.invalidReason,'model-bounds');}
 });
 
+test('optional runtime timing is closed, bounded evidence and cannot change cue gates',()=>{
+ const missing=new RhythmEventConsumer();assert(take(missing,make()).event);assert.deepEqual(missing.diagnostics().model.runtimeTiming,{status:'unavailable',reason:'missing'});
+ for(const value of [null,{},42,{privatePath:'must-not-leak'},Array(9).fill({})]){const p=make();p.rhythmModel.runtimeTiming=value;const c=new RhythmEventConsumer();assert(take(c,p).event);const d=c.diagnostics().model.runtimeTiming;assert.equal(d.status,'unavailable');assert(!JSON.stringify(d).includes('must-not-leak'));}
+});
+
 test('raw highwater holes and nonpartition counters do not invalidate genuine retained events',()=>{const p=make([1]);p.rhythmV1.lastIssuedId=20;p.rhythmV1.expiredCount=15;p.rhythmV1.overflowCount=15;const r=take(new RhythmEventConsumer(),p);assert(r.event);assert.equal(r.delta.missingHistoryIds,19);});
 test('bounded intrinsic map and output fields never retain arbitrary raw event/clock extras',()=>{const c=new RhythmEventConsumer(),p=make();p.rhythmV1.events[0].privatePath='must-not-leak';p.rhythmV1.clock.token='must-not-leak';assert(!JSON.stringify(take(c,p)).includes('must-not-leak'));for(let i=2;i<=64;i++){const q=make();q.rhythmV1.events[0].id=i;q.rhythmV1.firstRetainedId=i;q.rhythmV1.lastIssuedId=i;assert(take(c,q).event);assert(c.intrinsics.size<=16);}assert.equal(c.diagnostics().consumerTotals.accepted,64);});
 // API lifecycle/transport checks use stub fetch, actual MusicApi and a monotonic fake clock.

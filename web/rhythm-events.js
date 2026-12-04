@@ -17,13 +17,52 @@ function workerView(model){
  const workerState=projectFixed(model.workerState,['frames','convCaches','temporalCaches','stateBytes','stateCapBytes','minTemporalKeys','maxTemporalKeys','featureSamples','featureRanges','decoderBeatValues','decoderDownbeatValues'],v=>v.frames<=1440000&&v.convCaches<=4&&v.temporalCaches<=9&&v.stateCapBytes===16777216&&v.stateBytes<=v.stateCapBytes&&v.minTemporalKeys<=v.maxTemporalKeys&&v.maxTemporalKeys<=257&&v.featureSamples<=8192&&v.featureRanges<=64&&v.decoderBeatValues<=3&&v.decoderDownbeatValues<=3,'model-worker-state');
  return {...(workerMemory===undefined?{}:{workerMemory}),...(workerState===undefined?{}:{workerState})};
 }
-function modelView(model){
+// Optional evidence only: malformed timing must not change cue admission or error/Stop behavior.
+// Copy only the fixed server DTO. No requests, collection, clock subtraction, or free-form strings.
+function runtimeTimingView(value,generation){
+ const unavailable=reason=>Object.freeze({status:'unavailable',reason});
+ if(value===undefined||value===null)return unavailable('missing');
+ const shape=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+ const counterKeys=['generation','submittedBlocks','dequeuedBlocks','completedServiceAttempts','serviceRowsOmitted','maxReservedQueueDepth','serviceMemorySamples','invalidTimingIntervals'];
+ const msKeys=['maxObservedToTapEntryMs','maxTapEntryToEnqueueAttemptMs','maxEnqueueAttemptToDequeueMs','maxCompletedServiceMs','maxWorkerInputToEmitMs','maxEmitToReceiptMs','maxReceiptToPushReturnMs','maxServiceMemorySampleMs'];
+ const sourceKeys=['epoch','start','end','observedQpc','tapEntryQpc','enqueueAttemptQpc','dequeueQpc'];
+ const faultNumbers=['branch','epoch','start','end','sourceEpoch','sourceEnd','reservedAfterDequeue'];
+ const faultClocks=['sourceObservedQpc','observedQpc','tapEntryQpc','enqueueAttemptQpc','dequeueQpc','futureGuardNowQpc','ageGuardNowQpc'];
+ const serviceClocks=['dequeueQpc','prePushQpc','parentSendQpc','workerInputQpc','workerEmitQpc','parentReceiptQpc','pushReturnQpc','serviceFinallyQpc','memorySampleStartQpc','memorySampleEndQpc'];
+ const serviceFlags=['resetAttempted','pushReturned','replyValidated'];
+ const clock=v=>v===null||typeof v==='string'&&/^[1-9][0-9]{0,18}$/.test(v)&&(v.length<19||v<='9223372036854775807');
+ const pick=(v,keys)=>Object.fromEntries(keys.map(k=>[k,v[k]]));
+ try{
+  const keys=[...counterKeys,...msKeys,'counterSaturated','fault','firstSource','qpcFrequency'];
+  if(!shape(value,keys)||!counterKeys.every(k=>safe(value[k]))||!msKeys.every(k=>age(value[k]))||typeof value.counterSaturated!=='boolean'||!safe(value.qpcFrequency,1)||value.generation!==generation||value.maxReservedQueueDepth>32)return unavailable('invalid');
+  let firstSource=null,fault=null;
+  if(value.firstSource!==null){
+   const v=value.firstSource;
+   if(!shape(v,sourceKeys)||!['epoch','start','end'].every(k=>safe(v[k]))||v.end<v.start||!sourceKeys.slice(3).every(k=>clock(v[k])))return unavailable('invalid');
+   firstSource=Object.freeze(pick(v,sourceKeys));
+  }
+  if(value.fault!==null){
+   const v=value.fault;
+   if(!shape(v,[...faultNumbers,...faultClocks,'previousServices'])||!faultNumbers.every(k=>safe(v[k]))||![1,2].includes(v.branch)||v.end<v.start||v.reservedAfterDequeue>33||!faultClocks.every(k=>clock(v[k]))||!Array.isArray(v.previousServices)||v.previousServices.length>8)return unavailable('invalid');
+   if(v.observedQpc===null||v.futureGuardNowQpc===null||(v.branch===1?v.ageGuardNowQpc!==null:v.ageGuardNowQpc===null))return unavailable('invalid');
+   const previousServices=[];
+   for(const row of v.previousServices){
+    const rowKeys=['epoch','start','end',...serviceClocks,...serviceFlags];
+    if(!shape(row,rowKeys)||!['epoch','start','end'].every(k=>safe(row[k]))||row.end<row.start||!serviceClocks.every(k=>clock(row[k]))||!serviceFlags.every(k=>typeof row[k]==='boolean'))return unavailable('invalid');
+    previousServices.push(Object.freeze(pick(row,rowKeys)));
+   }
+   fault=Object.freeze({...pick(v,[...faultNumbers,...faultClocks]),previousServices:Object.freeze(previousServices)});
+  }
+  return Object.freeze({status:'available',...pick(value,[...counterKeys,...msKeys,'counterSaturated','qpcFrequency']),firstSource,fault});
+ }catch{return unavailable('invalid');}
+}
+function modelView(model,generation){
  requireValue(model&&states.has(model.state)&&typeof model.provider==='string'&&model.provider.length<=128,'model');
  requireValue(model.protocolVersion===2&&model.analysisMode==='continuous'&&model.maxAnalysisFrames===null&&model.maxFeatureIndex===1439999,'model-capability');
  requireValue((model.warmupMs===null||age(model.warmupMs))&&(model.error===null||typeof model.error==='string'),'model-bounds');
  for(const key of counters)requireValue(safe(model[key]),'model-counter');
  // Retain only a fixed error code; omit provider and all free-form error strings.
- return {errorCode:model.error===null?null:modelErrorCodes.has(model.error)?model.error:'unknown',...Object.fromEntries(['state','warmupMs','protocolVersion','analysisMode','maxAnalysisFrames','maxFeatureIndex',...counters].map(key=>[key,model[key]])),...workerView(model)};
+ return {errorCode:model.error===null?null:modelErrorCodes.has(model.error)?model.error:'unknown',...Object.fromEntries(['state','warmupMs','protocolVersion','analysisMode','maxAnalysisFrames','maxFeatureIndex',...counters].map(key=>[key,model[key]])),...workerView(model),runtimeTiming:runtimeTimingView(model.runtimeTiming,generation)};
 }
 const suppressionReasons=new Set(['source-silence','source-cancelled','source-future','source-stale','publication-revision','snapshot-age','snapshot-cancelled','snapshot-future']);
 // Independent audit only: never changes cue eligibility or substitutes aggregate rejection counts.
@@ -66,7 +105,7 @@ export class RhythmEventConsumer {
    if(sameRun&&safe(s?.analysisEpoch,1)&&this.epoch!==null&&s.analysisEpoch<this.epoch)return {event:null,ignored:'old-epoch'};
    if(sameRun&&this.seq!==null&&frame.seq<this.seq)return {event:null,ignored:'out-of-order-frame'};
    requireValue(statuses.has(frame.rhythmStatus),'rhythm-status');
-   const model=modelView(frame.rhythmModel);
+   const model=modelView(frame.rhythmModel,frame.generation);
    requireValue(metadata&&age(metadata.requestElapsedMs)&&age(metadata.receivedAtPerformanceMs)&&age(now)&&now>=metadata.receivedAtPerformanceMs,'browser-age');
    if(frame.rhythmStatus!=='available'){
     requireValue(s===null,'unavailable-with-history');

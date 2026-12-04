@@ -79,7 +79,7 @@ internal sealed class RhythmTimingTracker(long frequency,long generation)
     double Ms(ref long ticks)=>Interlocked.Read(ref ticks)*1000.0/timingFrequency;
     internal RhythmRuntimeTiming View(RhythmInputLagFault? fault=null)=>new(generation,Interlocked.Read(ref submitted),Interlocked.Read(ref dequeued),Interlocked.Read(ref completed),
         Math.Max(0,Interlocked.Read(ref completed)-8),Interlocked.Read(ref maxReserved),Ms(ref observedTap),Ms(ref tapEnqueue),Ms(ref enqueueDequeue),
-        Ms(ref service),Ms(ref worker),Ms(ref receipt),Ms(ref post),Interlocked.Read(ref memorySamples),Ms(ref memory),Interlocked.Read(ref invalid),Interlocked.Read(ref saturated)!=0,fault,Volatile.Read(ref firstDequeue)>0?new(firstEpoch,firstStart,firstEnd,RhythmServiceStamp.Q(firstObserved),RhythmServiceStamp.Q(firstTap),RhythmServiceStamp.Q(firstEnqueue),RhythmServiceStamp.Q(firstDequeue)):null);
+        Ms(ref service),Ms(ref worker),Ms(ref receipt),Ms(ref post),Interlocked.Read(ref memorySamples),Ms(ref memory),Interlocked.Read(ref invalid),Interlocked.Read(ref saturated)!=0,fault,Volatile.Read(ref firstDequeue)>0?new(firstEpoch,firstStart,firstEnd,RhythmServiceStamp.Q(firstObserved),RhythmServiceStamp.Q(firstTap),RhythmServiceStamp.Q(firstEnqueue),RhythmServiceStamp.Q(firstDequeue)):null,frequency>0?frequency:null);
     internal RhythmRuntimeTiming FreezeFault(MonoRhythmBlock b,long dequeue,long futureNow,long ageNow,int reserved,RhythmSource source)
     {
         var copy=new RhythmServiceTiming[retained];for(int i=0;i<retained;i++)copy[i]=services[(next-retained+i+8)%8].Wire();

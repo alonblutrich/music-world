@@ -1,6 +1,13 @@
 // Actual app module wiring in VM. Stub world/API only; no browser, audio or model.
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';
 import {RhythmEventConsumer} from '../../web/rhythm-events.js';import {AttackEventConsumer} from '../../web/attack-events.js';import {OnsetPulse} from '../../web/onset.js';import {MusicApi as ActualMusicApi} from '../../web/api.js';
+let inputLagFixture=null;
+if(process.argv.length>2){
+ assert.equal(process.argv.length,6);assert.equal(process.argv[2],'--input-lag-fixture');assert.equal(process.argv[4],'--sha');
+ const bytes=fs.readFileSync(process.argv[3]);assert(bytes.length<=65536);assert.equal(createHash('sha256').update(bytes).digest('hex').toUpperCase(),process.argv[5]);
+ inputLagFixture=JSON.parse(bytes);assert.equal(inputLagFixture.schema,'synthetic-server-input-lag-v1');
+}
 let api,world,clock=1000,interval;
 const elements=new Map(),handlers=new Map();
 const element=id=>{if(!elements.has(id))elements.set(id,{textContent:'',value:'valley',checked:false,disabled:false,addEventListener:(event,fn)=>handlers.set(id+':'+event,fn)});return elements.get(id);};
@@ -66,6 +73,41 @@ try{
  }
  const wire=(seq=1)=>({...frame(),...attack,sessionId:'chain-session',generation:1,seq,state:'capturing',signal:'sound',utc:'2026-11-29T00:00:00.000Z',device:null,rms:.17,low:.1,mid:.2,high:.1,peak:.5,spectrum:Array(64).fill(0),rhythmModel:localModel(),rhythmStatus:'inactive',rhythmV1:null});
  const deliverActual=(a,p)=>{clock+=5;a.receipts.set(p,{receivedAtPerformanceMs:clock,requestElapsedMs:0});a.consume(a.validate(p),a.intent);};
+ if(inputLagFixture){
+  for(const [name,expectedBranch] of [['tooOld',2],['future',1]]){
+   const x=await boot(model('preparing'));
+   try{
+    x.api.running=true;x.api.lastFresh=clock;
+    const p=wire(1);p.rhythmModel=structuredClone(inputLagFixture[name]);p.rhythmStatus='error';p.rhythmV1=null;
+    deliverActual(x.api,JSON.parse(JSON.stringify(p)));
+    assert.equal(x.world.events.length,0);assert.equal(x.world.pulse.current,null);
+    assert.equal(x.read('rhythmConsumer.status'),'error');
+    x.diagnosticsTick();const parse=()=>JSON.parse(x.get('live-diagnostics').textContent.slice(x.get('live-diagnostics').textContent.indexOf('{')));
+    const compact=parse().learnedRhythmState.runtimeTiming;
+    assert.equal(compact.status,'available');assert.equal(compact.qpcFrequency,1000);assert.equal(compact.fault.branch,expectedBranch);assert.equal(compact.fault.previousServices.length,8);
+    const guardNow=compact.fault.ageGuardNowQpc??compact.fault.futureGuardNowQpc;
+    const signedMs=Number(BigInt(guardNow)-BigInt(compact.fault.observedQpc))*1000/compact.qpcFrequency;
+    assert.equal(signedMs,name==='tooOld'?302:-1,'actual evaluated guard operands retain signed age');
+    const service=compact.fault.previousServices[0];
+    assert.equal(Number(BigInt(service.workerEmitQpc)-BigInt(service.workerInputQpc))*1000/compact.qpcFrequency,5);
+    assert.equal(Number(BigInt(service.memorySampleEndQpc)-BigInt(service.memorySampleStartQpc))*1000/compact.qpcFrequency,2);
+    assert(BigInt(service.dequeueQpc)>9007199254740991n);
+    x.get('live-diagnostics').closest=()=>({open:true});clock+=1001;x.diagnosticsTick();
+    assert.deepEqual(parse().learnedRhythmState.model.runtimeTiming,compact,'full DOM preserves same evidence');
+    const cached=JSON.parse(JSON.stringify(x.read('readManualDiagnostics()'))).learnedRhythmState.model.runtimeTiming;
+    assert.deepEqual(cached,compact);assert.deepEqual(JSON.parse(JSON.stringify(x.read('readManualDiagnostics()'))).learnedRhythmState.model.runtimeTiming,compact,'cached manual projection survives');
+    x.api.stop=async()=>{x.api.running=false;x.api.onState('stopped','stopped');};
+    await x.handlers.get('stop:click')();clock+=1001;x.diagnosticsTick();
+    const terminal=JSON.parse(JSON.stringify(parse()));assert.deepEqual(terminal.learnedRhythmState.model.runtimeTiming,compact,'Stop/terminal JSON capture preserves first fault');
+    const text=JSON.stringify(terminal);assert(!text.includes('private-provider'));assert(!text.includes('fixture-header'));
+   }finally{x.api.dispose();}
+  }
+  for(const mutate of [r=>delete r.qpcFrequency,r=>r.qpcFrequency=0,r=>r.maxCompletedServiceMs=Infinity,r=>r.privatePath='must-not-leak',r=>r.fault.previousServices.push(r.fault.previousServices[0]),r=>r.fault.branch=3,r=>r.fault.observedQpc='90071992547409930x',r=>r.fault.previousServices[0].token='must-not-leak']){
+   const x=await boot(model('preparing'));
+   try{x.api.running=true;x.api.lastFresh=clock;const p=wire();p.rhythmModel=structuredClone(inputLagFixture.tooOld);mutate(p.rhythmModel.runtimeTiming);p.rhythmStatus='error';p.rhythmV1=null;deliverActual(x.api,p);assert.equal(x.read('rhythmConsumer.status'),'error');assert.equal(x.world.events.length,0);x.diagnosticsTick();const text=x.get('live-diagnostics').textContent;assert(text.includes('unavailable'));assert(!text.includes('must-not-leak'));}finally{x.api.dispose();}
+  }
+  console.log('PASS actual serialized C# timing DTO through MusicApi/app/compact/full/cached/Stop/JSON, age+future, unavailable/redaction; cue guards unchanged');
+ }
  const mutations=[
   ['missing-model',p=>delete p.rhythmModel],
   ['unknown-model',p=>p.rhythmModel={state:'unknown',provider:'unknown'}],

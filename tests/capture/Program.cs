@@ -31,6 +31,7 @@ if(args.Length==1&&args[0]=="--local-response-startup-checks")
     Assert(workerCreations==0,"No learned worker/model ever constructed");
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{status="PASS_LOCAL_RESPONSE_STARTUP_POLICY",checks=count,workerCreations,actualWasapi=0,modelCalls=0,hostLaunches=0}));return;
 }
+if(args.Length==2&&args[0]=="--emit-input-lag-wire"){ContinuousRhythmChecks.EmitInputLagWire(args[1]);return;}
 if(args.Length==1&&args[0]=="--continuous-v2-checks"){ContinuousRhythmChecks.Run();return;}
 
 if(args.Length==1&&args[0]=="--normal-preview-startup-checks")

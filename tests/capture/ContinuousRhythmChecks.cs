@@ -130,6 +130,26 @@ static class ContinuousRhythmChecks
         count+=TimingChecks();
         Console.WriteLine(JsonSerializer.Serialize(new{status="PASS_CONTINUOUS_V2_CHEAP",checks=count,modelCalls=0,hosts=0,audio=0}));return count;
     }
+    public static void EmitInputLagWire(string output)
+    {
+        const long origin=9_007_199_254_740_993; // Must survive JSON beyond JS exact Number range.
+        RhythmModelInfo Example(bool future)
+        {
+            var tracker=new RhythmTimingTracker(1000,1);
+            for(int i=0;i<8;i++)tracker.Complete(new RhythmServiceStamp{Epoch=2,Start=i*10,End=i*10+10,Dequeue=origin+1000+i*100,PrePush=origin+1001+i*100,Send=origin+1002+i*100,Input=origin+1003+i*100,Emit=origin+1008+i*100,Receipt=origin+1010+i*100,Returned=origin+1014+i*100,Finished=origin+1015+i*100,MemoryStart=origin+1011+i*100,MemoryEnd=origin+1013+i*100,PushReturned=true,Validated=true});
+            long observed=origin+(future?2302:2000),tap=origin+(future?2298:2001),enqueue=origin+(future?2299:2002);
+            var pool=new MonoRhythmPool(441);using var block=new MonoRhythmBlock(pool,pool.Rent()!,441,2,44100,5292,observed,tap);block.StampEnqueue(enqueue,tracker);tracker.Submitted(4);tracker.Dequeued(block,origin+2300);
+            var clock=new SequenceClock(origin+2301,origin+2302);
+            if(!ZeroRhythmRuntime.InputLag(clock,observed,out long first,out long second))throw new Exception("Actual guard fixture must fault");
+            var timing=tracker.FreezeFault(block,origin+2300,first,second,4,new RhythmSource(2,44100,6000,origin+2290,1,0,true));
+            if(timing.QpcFrequency!=1000||timing.Fault?.Branch!=(future?1:2))throw new Exception("Actual fault fixture binding");
+            return new RhythmModelInfo("private-provider-must-not-survive",RhythmModelState.Error,15,"worker-input-lag",8,0,0,0,0,2,0,RuntimeTiming:timing);
+        }
+        var bytes=JsonSerializer.SerializeToUtf8Bytes(new{schema="synthetic-server-input-lag-v1",tooOld=Example(false),future=Example(true)},new JsonSerializerOptions(JsonSerializerDefaults.Web){WriteIndented=true});
+        if(bytes.Length>65536)throw new Exception("Bounded timing fixture");
+        using var file=new FileStream(output,FileMode.CreateNew,FileAccess.Write,FileShare.None);file.Write(bytes);file.Flush(true);
+        Console.WriteLine("ACTUAL_SERVER_INPUT_LAG_DTO_SERIALIZED no model/audio/process");
+    }
     static int TimingChecks()
     {
         int n=0;void Check(bool x){if(!x)throw new Exception("Timing check "+n);n++;}
@@ -151,13 +171,14 @@ static class ContinuousRhythmChecks
         var pool=new MonoRhythmPool(441);using var b=new MonoRhythmBlock(pool,pool.Rent()!,441,2,44100,5292,2000,2001);b.StampEnqueue(2002,tracker);
         tracker.Submitted(4);tracker.Dequeued(b,2300);
         var frozen=tracker.FreezeFault(b,2300,2301,2302,4,new RhythmSource(2,44100,6000,2290,1,0,true));
+        Check(frozen.QpcFrequency==1000);
         Check(frozen.MaxObservedToTapEntryMs==1&&frozen.MaxTapEntryToEnqueueAttemptMs==1&&frozen.MaxEnqueueAttemptToDequeueMs==298);
         Check(frozen.CompletedServiceAttempts==12&&frozen.ServiceRowsOmitted==4&&frozen.Fault!.PreviousServices.Count==8);
         Check(frozen.Fault!.PreviousServices[0].Start==40&&frozen.Fault.PreviousServices[7].Start==110&&!frozen.Fault.PreviousServices[7].ReplyValidated);
         Check(frozen.Fault.Branch==2&&frozen.Fault.ObservedQpc=="2000"&&frozen.Fault.TapEntryQpc=="2001"&&frozen.Fault.EnqueueAttemptQpc=="2002"&&frozen.Fault.DequeueQpc=="2300"&&frozen.Fault.FutureGuardNowQpc=="2301"&&frozen.Fault.AgeGuardNowQpc=="2302");
         Check(frozen.MaxCompletedServiceMs==15&&frozen.MaxWorkerInputToEmitMs==5&&frozen.MaxReceiptToPushReturnMs==4&&frozen.MaxServiceMemorySampleMs==2);
         var future=tracker.FreezeFault(b,2300,1999,0,4,new RhythmSource(2,44100,6000,2290,1,0,true));Check(future.Fault is {Branch:1,AgeGuardNowQpc:null,FutureGuardNowQpc:"1999"});
-        var invalidClock=new RhythmTimingTracker(0,1).View();Check(invalidClock.InvalidTimingIntervals==1&&!JsonSerializer.Serialize(invalidClock).Contains("NaN"));
+        var invalidClock=new RhythmTimingTracker(0,1).View();Check(invalidClock.QpcFrequency is null&&invalidClock.InvalidTimingIntervals==1&&!JsonSerializer.Serialize(invalidClock).Contains("NaN"));
         string before=JsonSerializer.Serialize(frozen,new JsonSerializerOptions(JsonSerializerDefaults.Web));tracker.Complete(new RhythmServiceStamp{Epoch=3,Start=999,End=1000,Dequeue=3000,Finished=3020});b.Dispose();
         Check(before==JsonSerializer.Serialize(frozen,new JsonSerializerOptions(JsonSerializerDefaults.Web)));
         using(var json=JsonDocument.Parse(before))

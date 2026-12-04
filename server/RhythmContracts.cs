@@ -60,4 +60,4 @@ public sealed record RhythmSourceTiming(long Epoch,long Start,long End,string? O
 public sealed record RhythmRuntimeTiming(long Generation,long SubmittedBlocks,long DequeuedBlocks,long CompletedServiceAttempts,long ServiceRowsOmitted,
     long MaxReservedQueueDepth,double MaxObservedToTapEntryMs,double MaxTapEntryToEnqueueAttemptMs,double MaxEnqueueAttemptToDequeueMs,
     double MaxCompletedServiceMs,double MaxWorkerInputToEmitMs,double MaxEmitToReceiptMs,double MaxReceiptToPushReturnMs,
-    long ServiceMemorySamples,double MaxServiceMemorySampleMs,long InvalidTimingIntervals,bool CounterSaturated,RhythmInputLagFault? Fault,RhythmSourceTiming? FirstSource);
+    long ServiceMemorySamples,double MaxServiceMemorySampleMs,long InvalidTimingIntervals,bool CounterSaturated,RhythmInputLagFault? Fault,RhythmSourceTiming? FirstSource,long? QpcFrequency=null);
