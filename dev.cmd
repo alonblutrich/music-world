@@ -12,7 +12,7 @@ if /i "%~1"=="doctor" goto doctor
 if /i "%~1"=="build" goto build
 if /i "%~1"=="test" goto test
 if /i "%~1"=="run" goto run
-echo Usage: dev.cmd doctor ^| build ^| test ^| run [--local-response]
+echo Usage: dev.cmd doctor ^| build ^| test ^| run [--local-response ^| --reviewed-profile]
 exit /b 2
 :doctor
 "%MW_DOTNET%" --version
@@ -50,17 +50,21 @@ if errorlevel 1 exit /b 1
 )
 exit /b 0
 :run
-if not "%~2"=="" if not "%~2"=="--local-response" (
-echo Usage: dev.cmd run [--local-response]
+if not "%~2"=="" if not "%~2"=="--local-response" if not "%~2"=="--reviewed-profile" (
+echo Usage: dev.cmd run [--local-response ^| --reviewed-profile]
 exit /b 2
 )
-if not "%~3"=="" (
-echo Usage: dev.cmd run [--local-response]
+if not "%3"=="" (
+echo Usage: dev.cmd run [--local-response ^| --reviewed-profile]
 exit /b 2
 )
 if not exist ".local\build\bin\MusicWorld.Server\release\MusicWorld.Server.dll" (
 echo Run dev.cmd build first.
 exit /b 1
 )
+if "%~2"=="--reviewed-profile" goto reviewedProfile
 "%MW_DOTNET%" ".local\build\bin\MusicWorld.Server\release\MusicWorld.Server.dll" %2
+exit /b %errorlevel%
+:reviewedProfile
+"%MW_DOTNET%" ".local\build\bin\MusicWorld.Server\release\MusicWorld.Server.dll" --native-complex-admission --reviewed-profile
 exit /b %errorlevel%

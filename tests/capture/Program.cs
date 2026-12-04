@@ -15,6 +15,30 @@ if(args.Length==1&&args[0]=="--local-response-startup-checks")
     bool propagated=false;try{NormalResponseStartup.Select(Array.Empty<string>(),()=>throw new IOException("UNIQUE_LEARNED_FAILURE"));}catch(IOException e){propagated=e.Message=="UNIQUE_LEARNED_FAILURE";}Assert(propagated,"Default learned selection errors propagate without native fallback");
     using var configured=new ZeroRhythmRuntime(()=>{workerCreations++;throw new InvalidOperationException("No worker in startup check");},new SystemRhythmClock());
     var normal=NormalResponseStartup.Select(Array.Empty<string>(),()=>configured);Assert(!normal.LocalResponse&&ReferenceEquals(normal.Rhythm,configured)&&workerCreations==0&&configured.View("waiting",false).Model.State==RhythmModelState.Unloaded,"Default configured runtime preserved without worker initialization");
+    var review=NormalResponseStartup.Select(new[]{"--native-complex-admission","--reviewed-profile"},()=>configured);
+    Assert(review.ReviewedProfile&&review.ComplexAdmission&&!review.LocalResponse&&ReferenceEquals(review.Rhythm,configured)&&review.HostArguments.Length==0&&workerCreations==0,"Reviewed mode binds exact native option without capture/model initialization");
+    Assert(!normal.ReviewedProfile&&!normal.ComplexAdmission&&!local.ReviewedProfile,"Default and local startup remain unchanged");
+    foreach(var invalid in new[]{new[]{"--reviewed-profile"},new[]{"--native-complex-admission","--reviewed-profile","--reviewed-profile"},new[]{"--native-complex-admission","--reviewed-profile=true"},new[]{"--native-complex-admission","--REVIEWED-PROFILE"},new[]{"--native-complex-admission","--reviewed-profile","false"},new[]{"--native-complex-admission","--reviewed-profile","--local-response"},new[]{"--native-complex-admission","--reviewed-profile","--urls","http://example.invalid"}})
+    {
+        bool refused=false;try{NormalResponseStartup.Select(invalid,()=>throw new Exception("Invalid review options reached runtime"));}catch(ArgumentException){refused=true;}
+        Assert(refused,"Unsupported reviewed option/value/duplicate/combination rejected before runtime selection");
+    }
+    int opens=0;System.Diagnostics.ProcessStartInfo? opened=null;
+    using(var started=new CancellationTokenSource())
+    {
+        var browser=new ReviewedProfileBrowser(review.ReviewedProfile,info=>{opens++;opened=info;});browser.Bind(started.Token);browser.Bind(started.Token);
+        Assert(opens==0&&workerCreations==0,"No browser before host readiness and no model/capture side effect");
+        started.Cancel();
+        Assert(opens==1&&opened is {UseShellExecute:true}&&opened.FileName==ReviewedProfileBrowser.Url&&opened.Arguments==""&&opened.ArgumentList.Count==0,"Readiness opens exactly fixed reviewed URL at most once");
+        var uri=new Uri(opened!.FileName);
+        Assert(uri.IsLoopback&&uri.Port==8765&&uri.Query=="?nativeMaterialAccent=1&frameRecovery=1&visualProfile=1"&&!uri.Query.Contains("qaSession")&&!uri.Query.Contains("Record"),"Reviewed URL has only approved profile switches");
+    }
+    using(var started=new CancellationTokenSource()){new ReviewedProfileBrowser(false,_=>throw new Exception("Legacy must not navigate")).Bind(started.Token);started.Cancel();Assert(opens==1,"No-argument browser behavior unchanged");}
+    int failedOpens=0;var originalError=Console.Error;using(var error=new StringWriter())
+    {
+        try{Console.SetError(error);using var started=new CancellationTokenSource();var browser=new ReviewedProfileBrowser(true,_=>{failedOpens++;throw new IOException("private-error-must-not-survive");});browser.Bind(started.Token);browser.Bind(started.Token);started.Cancel();Assert(failedOpens==1&&!error.ToString().Contains("private-error")&&error.ToString().Contains(ReviewedProfileBrowser.Url),"Browser refusal is bounded/no retry and preserves host with fixed fallback URL");}
+        finally{Console.SetError(originalError);}
+    }
     long clock=1000;var fakeSource=new FakeFactory();
     using(var service=new CaptureService(fakeSource,()=>Interlocked.Read(ref clock),local.Rhythm))
     {
