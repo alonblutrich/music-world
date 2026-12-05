@@ -12,11 +12,11 @@ let api,world,clock=1000,interval;
 const elements=new Map(),handlers=new Map();
 const element=id=>{if(!elements.has(id))elements.set(id,{textContent:'',value:'valley',checked:false,disabled:false,addEventListener:(event,fn)=>handlers.set(id+':'+event,fn)});return elements.get(id);};
 class World{
- constructor(){world=this;this.pulse=new OnsetPulse();this.events=[];this.nativeEvents=[];this.nativeEnabled=false;this.nativeActive=null;this.visualEnabled=false;this.presentationReduced=false;this.recoveryEnabled=false;this.recoveryCalls=[];this.submissionWindows=[];this.gl={isContextLost:()=>false};this.active=false;this.starts=0;}
+ constructor(){world=this;this.pulse=new OnsetPulse();this.events=[];this.nativeEvents=[];this.nativeEnabled=false;this.nativeActive=null;this.visualEnabled=false;this.roofEnabled=false;this.roofCalls=0;this.presentationReduced=false;this.recoveryEnabled=false;this.recoveryCalls=[];this.submissionWindows=[];this.gl={isContextLost:()=>false};this.active=false;this.starts=0;}
  observeSubmissionWindow(generation,epoch,eligible,reason,at){this.submissionWindows.push({generation,epoch,eligible,reason,at});}
  setVisualProfileEnabled(value){this.visualEnabled=value;}setPresentationReducedMotion(value){this.presentationReduced=value;}visualProfileDiagnostics(){return {enabled:this.visualEnabled,reducedMotion:this.presentationReduced};}
  setFrameRecoveryEnabled(enabled){this.recoveryEnabled=enabled;}recoverFromPacket(at){this.recoveryCalls.push(at);return true;}frameRecoveryDiagnostics(){return {enabled:this.recoveryEnabled,count:this.recoveryCalls.length};}
- setNativeMaterialEnabled(enabled){this.nativeEnabled=enabled;}cancelNativeMaterialAccent(reason){this.nativeActive=null;this.nativeCancelReason=reason;}triggerNativeMaterialAccent(e){this.nativeEvents.push(e);this.nativeActive=e;}nativeMaterialDiagnostics(){return {enabled:this.nativeEnabled,last:this.nativeActive};}setResponseMode(mode){this.responseMode=mode;this.pulse.setLocalResponse(mode==='local');}resetRhythm(reason){this.cancelNativeMaterialAccent(reason);this.pulse.cancel(reason);}triggerOnset(event){this.events.push(event);this.pulse.trigger(event);}start(){this.active=true;this.starts++;}stop(){this.active=false;this.cancelNativeMaterialAccent('stop');this.pulse.cancel('stop');}setMetrics(p){this.metrics=p;}setCalm(value){this.calm=value;}diagnostics(){return {webglVersion:'mock',active:this.active,rhythm:this.pulse.diagnostics(),packetFrameRecovery:this.frameRecoveryDiagnostics()};}
+ setNativeRoofEnabled(enabled){this.roofEnabled=enabled===true;this.roofCalls++;}setNativeMaterialEnabled(enabled){this.nativeEnabled=enabled;}cancelNativeMaterialAccent(reason){this.nativeActive=null;this.nativeCancelReason=reason;}triggerNativeMaterialAccent(e){this.nativeEvents.push(e);this.nativeActive=e;}nativeMaterialDiagnostics(){return {enabled:this.nativeEnabled,last:this.nativeActive};}setResponseMode(mode){this.responseMode=mode;this.pulse.setLocalResponse(mode==='local');}resetRhythm(reason){this.cancelNativeMaterialAccent(reason);this.pulse.cancel(reason);}triggerOnset(event){this.events.push(event);this.pulse.trigger(event);}start(){this.active=true;this.starts++;}stop(){this.active=false;this.cancelNativeMaterialAccent('stop');this.pulse.cancel('stop');}setMetrics(p){this.metrics=p;}setCalm(value){this.calm=value;}diagnostics(){return {webglVersion:'mock',active:this.active,rhythm:this.pulse.diagnostics(),packetFrameRecovery:this.frameRecoveryDiagnostics()};}
 }
 class Api{
  constructor(packet,label){api=this;this.packet=packet;this.label=label;this.token='private-header';this.sessionId='test-session';this.generation=1;this.running=false;this.rhythmConfigured=true;}
@@ -103,6 +103,12 @@ try{
     assert.equal(Number(BigInt(service.workerEmitQpc)-BigInt(service.workerInputQpc))*1000/compact.qpcFrequency,5);
     assert.equal(Number(BigInt(service.memorySampleEndQpc)-BigInt(service.memorySampleStartQpc))*1000/compact.qpcFrequency,2);
     assert(BigInt(service.dequeueQpc)>9007199254740991n);
+    assert.equal(service.adapterTiming.status,'not-feature');assert.equal(service.adapterTiming.adapterMs,null);
+    if(name==='tooOld'){
+     const a=compact.fault.previousServices[1].adapterTiming;
+     assert.equal(a.status,'available');assert.equal(a.preMs,1);assert.equal(a.adapterMs,2);assert.equal(a.postMs,2);
+     assert(BigInt(a.startQpc)>9007199254740991n);assert.equal(a.endQpc,inputLagFixture.tooOld.runtimeTiming.fault.previousServices[1].adapterTiming.endQpc);
+    }
     }
     x.get('live-diagnostics').closest=()=>({open:true});clock+=1001;x.diagnosticsTick();
     assert.deepEqual(parse().learnedRhythmState.model.runtimeTiming,compact,'full DOM preserves same evidence');
@@ -113,6 +119,19 @@ try{
     const terminal=JSON.parse(JSON.stringify(parse()));assert.deepEqual(terminal.learnedRhythmState.model.runtimeTiming,compact,'Stop/terminal JSON capture preserves first fault');
     if(inputLagFixture.recoveryModels&&name==='tooOld'){const disclosure=terminal.learnedRhythmState.model.deadlineRecovery;assert.equal(disclosure.availability,'available');assert.equal(disclosure.status,'failed');assert.equal(disclosure.attempts,1);assert.equal(compact.fault.previousServices.length,64);assert.equal(compact.fault.cpuSamples.length,4);}
     const text=JSON.stringify(terminal);assert(!text.includes('private-provider'));assert(!text.includes('fixture-header'));inputLagTerminals.push({name,terminal});
+   }finally{x.api.dispose();}
+  }
+  // Constructed maximum allowed64 available observations, using the ACTUAL serialized DTO row schema.
+  // This is a size/projection boundary fixture, not a source cadence or live capture claim.
+  if(!inputLagFixture.recoveryModels){
+   const x=await boot(model('preparing'));
+   try{
+    x.api.running=true;x.api.lastFresh=clock;const p=wire();p.rhythmModel=structuredClone(inputLagFixture.tooOld);p.rhythmStatus='error';p.rhythmV1=null;
+    p.rhythmModel.runtimeTiming.fault.previousServices.forEach((r,i)=>{r.framesBefore=i;r.framesAfter=i+1;r.adapterTiming={status:'available',code:1,startQpc:(BigInt(r.workerInputQpc)+1n).toString(),endQpc:(BigInt(r.workerInputQpc)+3n).toString()};});
+    deliverActual(x.api,JSON.parse(JSON.stringify(p)));x.get('live-diagnostics').closest=()=>({open:true});x.diagnosticsTick();
+    const parse=()=>JSON.parse(x.get('live-diagnostics').textContent.slice(x.get('live-diagnostics').textContent.indexOf('{')));
+    const timing=parse().learnedRhythmState.model.runtimeTiming;assert.equal(timing.status,'available');assert.equal(timing.fault.previousServices.filter(r=>r.adapterTiming.status==='available').length,64);
+    assert.equal(x.world.events.length,0);x.api.stop=async()=>{x.api.running=false;x.api.onState('stopped','stopped');};await x.handlers.get('stop:click')();clock+=1001;x.diagnosticsTick();const terminal=JSON.parse(JSON.stringify(parse()));assert.deepEqual(terminal.learnedRhythmState.model.runtimeTiming,timing);inputLagTerminals.push({name:'maximum64',terminal});
    }finally{x.api.dispose();}
   }
   {
@@ -128,6 +147,19 @@ try{
   for(const mutate of [r=>delete r.qpcFrequency,r=>r.qpcFrequency=0,r=>r.maxCompletedServiceMs=Infinity,r=>r.privatePath='must-not-leak',r=>r.fault.previousServices.push(r.fault.previousServices[0]),r=>r.fault.branch=3,r=>r.fault.observedQpc='90071992547409930x',r=>r.fault.previousServices[0].token='must-not-leak',r=>r.fault.cpuSamples.push(r.fault.cpuSamples[0]),r=>r.fault.cpuSamples[0].totalProcessorTicks='secret',r=>r.fault.coverage.coversFailedObservation=false,r=>r.fault.previousServices[0].framesAfter=3]){
    const x=await boot(model('preparing'));
    try{x.api.running=true;x.api.lastFresh=clock;const p=wire();p.rhythmModel=structuredClone(inputLagFixture.tooOld);mutate(p.rhythmModel.runtimeTiming);p.rhythmStatus='error';p.rhythmV1=null;deliverActual(x.api,p);assert.equal(x.read('rhythmConsumer.status'),'error');assert.equal(x.world.events.length,0);x.diagnosticsTick();const text=x.get('live-diagnostics').textContent;assert(text.includes('unavailable'));assert(!text.includes('must-not-leak'));}finally{x.api.dispose();}
+  }
+  // Optional stamp failures redact locally and do not alter the actual error/cue/Stop policy.
+  if(!inputLagFixture.recoveryModels)for(const mutate of [
+   r=>delete r.adapterTiming,r=>r.adapterTiming=null,
+   r=>r.adapterTiming={status:'available',code:1,startQpc:'secret-path',endQpc:'2'},
+   r=>r.adapterTiming={status:'available',code:1,startQpc:'2',endQpc:'1'},
+   r=>r.adapterTiming={status:'unavailable',code:3,startQpc:null,endQpc:null},
+   r=>r.adapterTiming={status:'available',code:1,startQpc:r.workerInputQpc,endQpc:r.workerEmitQpc,token:'must-not-leak'}]){
+   const x=await boot(model('preparing'));
+   try{x.api.running=true;x.api.lastFresh=clock;const p=wire();p.rhythmModel=structuredClone(inputLagFixture.tooOld);mutate(p.rhythmModel.runtimeTiming.fault.previousServices[1]);p.rhythmStatus='error';p.rhythmV1=null;deliverActual(x.api,p);
+    const t=x.read('rhythmConsumer.model.runtimeTiming');assert.equal(t.status,'available');const a=t.fault.previousServices[1].adapterTiming;assert.equal(a.status,'unavailable');assert.equal(a.adapterMs,null);assert.equal(a.startQpc,null);assert.equal(a.endQpc,null);
+    assert.equal(x.read('rhythmConsumer.status'),'error');assert.equal(x.world.events.length,0);x.diagnosticsTick();const text=x.get('live-diagnostics').textContent;assert(!text.includes('secret-path'));assert(!text.includes('must-not-leak'));
+   }finally{x.api.dispose();}
   }
   if(inputLagFixture.recoveryModels){
    for(const name of ['requested','resumed','failed','cancelled']){
@@ -177,6 +209,12 @@ try{
 
  for(const flag of ['', '?visualProfile=true']){const x=await boot(model(),flag);try{assert.equal(x.world.visualEnabled,false);assert.equal(x.world.starts,0,'quality flag cannot autoStart');}finally{x.api.dispose();}}
  const visuals=await boot(model(),'?visualProfile=1&nativeMaterialAccent=1&frameRecovery=1');try{const x=visuals;assert.equal(x.world.visualEnabled,true);assert.equal(x.world.presentationReduced,false);assert.equal(x.world.starts,0);x.api.running=true;deliverActual(x.api,sharedWire(1));assert.equal(x.world.events.length,1);assert.equal(x.world.nativeEvents.length,1);assert.equal(x.world.recoveryCalls.length,1);x.setReducedMotion(true);assert.equal(x.world.presentationReduced,true);assert.equal(x.world.calm,true);x.get('calm-motion').checked=false;x.handlers.get('calm-motion:change')();assert.equal(x.world.calm,false);assert.equal(x.world.presentationReduced,true,'OS reduced motion remains an independent extra-flight gate');x.setReducedMotion(false);assert.equal(x.world.presentationReduced,false);assert.equal(x.world.events.length,1,'preference does not fabricate cue');console.log('PASS strict visualProfile opt-in/noautostart/liked native-recovery path and independent reducedmotion forwarding');}finally{visuals.api.dispose();}
+
+ // Roof geometry opt-in reuses the actual native channel; its flag never alters admission or learned cues.
+ const likedProfile='visualProfile=1&nativeMaterialAccent=1&frameRecovery=1';
+ for(const search of['','?nativeRoofIntensity=1','?'+likedProfile,'?'+likedProfile+'&nativeRoofIntensity=true','?nativeRoofIntensity=1&nativeMaterialAccent=1','?nativeRoofIntensity=1&visualProfile=1']){const x=await boot(model(),search);try{assert.equal(x.world.roofEnabled,false);assert.equal(x.world.roofCalls,0);assert.equal(x.world.starts,0);x.api.running=true;x.api.lastFresh=clock;deliverActual(x.api,sharedWire(1));assert.equal(x.world.events.length,1);assert.equal(x.world.events[0].strength,1);assert.equal(x.world.nativeEvents.length,search.includes('nativeMaterialAccent=1')?1:0);}finally{x.api.dispose();}}
+ const roofProfile=await boot(model(),'?'+likedProfile+'&nativeRoofIntensity=1');try{const x=roofProfile;assert.equal(x.world.roofEnabled,true);assert.equal(x.world.roofCalls,1);assert.equal(x.world.starts,0);x.api.running=true;x.api.lastFresh=clock;deliverActual(x.api,sharedWire(1));assert.equal(x.world.events.length,1);assert.equal(x.world.nativeEvents.length,1);assert.equal(x.world.events[0].analysisEpoch,1);assert.equal(x.world.nativeEvents[0].analysisEpoch,9);assert.equal(x.world.events[0].strength,1);assert.equal(x.world.nativeEvents[0].strength,.6,'native source growth is not learned loudness');assert.equal(x.world.nativeEvents[0].receivedAtPerformanceMs,clock);x.setReducedMotion(true);assert.equal(x.world.presentationReduced,true);assert.equal(x.world.calm,true);assert.equal(x.world.events.length,1);assert.equal(x.world.nativeEvents.length,1);const priorFetch=globalThis.fetch;globalThis.fetch=async url=>{assert.equal(url,'/api/stop');return {ok:true,status:200,json:async()=>({...sharedWire(2),state:'stopped',signal:'waiting'})};};try{await x.handlers.get('stop:click')();}finally{globalThis.fetch=priorFetch;}assert.equal(x.world.active,false);assert.equal(x.world.nativeActive,null);assert.equal(x.world.pulse.current,null);assert.equal(x.api.running,false);console.log('PASS strict native roof flag requires existing visual/native flags, preserves actual independent admission, reduced forwarding and ordinary Stop');}finally{roofProfile.api.dispose();}
+
  const projected=await boot(model(),'?nativeMaterialAccent=1');try{const x=projected;x.api.running=true;const p=sharedWire(1);p.device={id:'private-device-id',name:'private-device-name',mixScope:'system-mix',sampleRate:48000,channels:2};deliverActual(x.api,p);const readProjection=()=>JSON.parse(x.read('JSON.stringify(readManualDiagnostics().lastNativePacket)'));let d=readProjection();assert.equal(d.lastReceived.generation,1);assert.equal(d.lastReceived.seq,1);assert.equal(d.lastReceived.receivedAtPerformanceMs,clock);assert.equal(d.lastReceived.attackStatus,'available');assert.equal(d.lastReceived.attackOverloadCount,0);assert.equal(d.lastReceived.nativeEpoch,9);assert.equal(d.lastReceived.deviceSampleRate,48000);assert.equal(d.lastReceived.deviceChannels,2);assert.equal(d.lastReceived.attackSampleRate,48000);assert.equal(d.lastReceived.attackChannels,null);assert.equal(d.captureRunning,true);assert.equal(d.belongsToRunningGeneration,true);assert(!JSON.stringify(d).includes('private-'));const learned=x.world.pulse.current,events=x.world.events.length;
  const output=()=>JSON.parse(x.get('live-diagnostics').textContent.slice(x.get('live-diagnostics').textContent.indexOf('{')));x.get('live-diagnostics').closest=()=>({open:false});x.diagnosticsTick();assert.deepEqual(output().lastNativePacket,d);x.get('live-diagnostics').closest=()=>({open:true});x.diagnosticsTick();assert.deepEqual(output().lastNativePacket,d);
  const overload=sharedWire(2);overload.device=p.device;overload.attackStatus='overload';overload.attackOverloadCount=3;overload.attackV1=null;deliverActual(x.api,overload);d=readProjection();assert.equal(d.lastReceived.seq,2,'manual cache cannot hide current projection');assert.equal(d.lastReceived.attackOverloadCount,3);assert.equal(d.lastReceived.attackStatus,'overload');assert.equal(d.lastReceived.nativeEpoch,null);assert.equal(d.lastReceived.attackSampleRate,null);assert.equal(x.world.pulse.current,learned);assert.equal(x.world.events.length,events,'projection never retriggers learned');

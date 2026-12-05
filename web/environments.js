@@ -61,3 +61,28 @@ export function corridorX(id,z){const a=z*2*Math.PI/PERIOD;return id==='coast'?7
 // Exactly three constructor-time builds. Typed arrays are exclusively renderer-owned,
 // read-only by convention (JS cannot freeze nonempty typed arrays); no buffer mutation API.
 export function prepareEnvironmentPresets(){const started=performance.now(),presets={};let buildCalls=0,typedArrayBytes=0;for(const {id} of ENVIRONMENTS){buildCalls++;const data=createEnvironment(id,{flight:true});typedArrayBytes+=data.resources.bytes;for(const key of ['terrain','solidMesh','rockMesh','instances','resources','bounds','grid'])Object.freeze(data[key]);presets[id]=Object.freeze(data);}if(typedArrayBytes>4*1024*1024)throw Error('CPU preset capacity exceeded');return {presets:Object.freeze(presets),stats:Object.freeze({buildCalls,presetCount:3,cpuTypedArrayBytes:typedArrayBytes,preparationMs:performance.now()-started,scope:'Constructor-time CPU preparation; bytes count typed arrays only, not JS object/driver memory'})};}
+
+// One opt-in through-building atrium; dimensions are shared by mesh, path and checks.
+export const CITY_ATRIUM=Object.freeze({instance:65,admission:400,entrySeconds:6,speed:3,release:216,exitSeconds:6,streetX:18,centerX:29,bendInStart:290,bendInEnd:266,bendOutStart:246,bendOutEnd:222,openingLeft:26.25,openingRight:31.75,openingBottom:26,openingTop:32});
+export function atriumEase(t){const u=Math.max(0,Math.min(1,t));return u*u*u*(10+u*(-15+6*u));}
+export function atriumPath(station){const p=CITY_ATRIUM;if(station>=p.bendInStart||station<=p.bendOutEnd)return {x:p.streetX,derivative:0};if(station<=p.bendInEnd&&station>=p.bendOutStart)return {x:p.centerX,derivative:0};const entering=station>p.bendInEnd,u=(entering?p.bendInStart-station:p.bendOutStart-station)/24,q=atriumEase(u),dq=30*u*u*(1-u)*(1-u);return {x:entering?p.streetX+11*q:p.centerX-11*q,derivative:(entering?-1:1)*11/24*dq};}
+export function createCityAtrium(environment){
+ if(environment.id!=='night-city'||environment.grid.nx!==128||environment.grid.nz!==128)throw Error('Atrium requires exact flight city');
+ const a=environment.instances.structures,p=CITY_ATRIUM,instance=a.slice(p.instance*9,(p.instance+1)*9),[x,base,z,width,depth,height]=instance;
+ if(x!==29||z!==256||width!==8||depth!==9||a.length!==119*9)throw Error('Atrium layout mismatch');
+ const terrain=environment.terrain.positions,nx=environment.grid.nx,nz=environment.grid.nz;
+ const ix0=Math.floor((x-width/2+360)*nx/720),ix1=Math.ceil((x+width/2+360)*nx/720),iz0=Math.floor((z-depth/2)*nz/512),iz1=Math.ceil((z+depth/2)*nz/512);
+ let groundMin=Infinity,groundMax=-Infinity;for(let j=iz0;j<=iz1;j++)for(let i=ix0;i<=ix1;i++){const h=terrain[(j*(nx+1)+i)*3+1];groundMin=Math.min(groundMin,h);groundMax=Math.max(groundMax,h);}
+ const opening={left:p.openingLeft,right:p.openingRight,bottom:p.openingBottom,top:p.openingTop},safeY=(groundMin+groundMax)/2+27;
+ if(![groundMin,groundMax,safeY,...Object.values(opening)].every(Number.isFinite)||opening.bottom<=base||opening.top>=base+height)throw Error('Atrium vertical bounds');
+ const l=(opening.left-x)/width,r=(opening.right-x)/width,b=(opening.bottom-base)/height,t=(opening.top-base)/height,positions=[],indices=[],surfaceKinds=[];
+ const quad=(v,n,surfaceKind=0)=>{const u=v[1].map((x,i)=>x-v[0][i]),w=v[2].map((x,i)=>x-v[0][i]),cross=[u[1]*w[2]-u[2]*w[1],u[2]*w[0]-u[0]*w[2],u[0]*w[1]-u[1]*w[0]];if(cross.reduce((sum,x,i)=>sum+x*n[i],0)<0)v=[v[0],v[3],v[2],v[1]];const at=positions.length/3;v.forEach(v=>positions.push(...v));surfaceKinds.push(surfaceKind,surfaceKind,surfaceKind,surfaceKind);indices.push(at,at+1,at+2,at,at+2,at+3);};
+ const face=(x0,x1,y0,y1,z,n)=>quad([[x0,y0,z],[x1,y0,z],[x1,y1,z],[x0,y1,z]],n);
+ for(const z of[-.5,.5]){const n=[0,0,Math.sign(z)];face(-.5,l,0,1,z,n);face(r,.5,0,1,z,n);face(l,r,0,b,z,n);face(l,r,t,1,z,n);}
+ const across=(x0,y0,x1,y1,n,surfaceKind=0)=>quad([[x0,y0,-.5],[x1,y1,-.5],[x1,y1,.5],[x0,y0,.5]],n,surfaceKind);
+ across(-.5,0,.5,0,[0,-1,0]);across(.5,1,-.5,1,[0,1,0]);across(-.5,1,-.5,0,[-1,0,0]);across(.5,0,.5,1,[1,0,0]);
+ across(l,b,l,t,[1,0,0],1);across(r,t,r,b,[-1,0,0],1);across(r,b,l,b,[0,1,0],1);across(l,t,r,t,[0,-1,0],1);
+ const portalMesh={...mesh(positions,indices),surfaceKinds:new Float32Array(surfaceKinds)},structures=new Float32Array(a.length-9);structures.set(a.subarray(0,p.instance*9));structures.set(a.subarray((p.instance+1)*9),p.instance*9);
+ const cpuBytes=structures.byteLength+instance.byteLength+portalMesh.positions.byteLength+portalMesh.normals.byteLength+portalMesh.indices.byteLength+portalMesh.surfaceKinds.byteLength;
+ return {portalMesh,structures,instance,opening,safeY,groundMin,groundMax,cpuBytes};
+}

@@ -99,6 +99,9 @@ static class ContinuousRhythmChecks
             workerState=new{frames=3,convCaches=4,temporalCaches=9,stateBytes=1000,stateCapBytes=16777216,minTemporalKeys=3,maxTemporalKeys=3,featureSamples=100,featureRanges=1,decoderBeatValues=3,decoderDownbeatValues=3}});
         WorkerRhythmReply Parse(string text){using var d=PythonRhythmWorker.ParseOwnedReply(Encoding.UTF8.GetBytes(text));return PythonRhythmWorker.ParseReply(d.RootElement,1002,1007);}
         var good=Good();Check(Parse(good).Frames==3);
+        {var n=JsonNode.Parse(good)!;n["adapterTiming"]=JsonNode.Parse("{\"status\":1,\"startQpc\":\"1004\",\"endQpc\":\"1005\"}");var r=Parse(n.ToJsonString());Check(r.Adapter.Code==1&&r.Adapter.Epoch==r.Epoch&&r.Adapter.Frequency==r.Frequency);}
+        {var n=JsonNode.Parse(good)!;n["adapterTiming"]=JsonNode.Parse("{\"status\":1,\"startQpc\":\"secret\",\"endQpc\":\"1005\"}");Check(Parse(n.ToJsonString()).Adapter.Code==4);}
+        Check(Parse(good).Adapter.Code==0);
         foreach(var (path,value) in new (string,JsonNode?)[]{("protocolVersion",JsonValue.Create(1)),("frames",JsonValue.Create(true)),("frames",JsonValue.Create(1440001)),("epoch",JsonValue.Create(9007199254740992L)),("state",JsonValue.Create("limit")),("inputQpc",JsonValue.Create("+1003"))})
         {var n=JsonNode.Parse(good)!;n[path]=value;Reject(()=>Parse(n.ToJsonString()));}
         foreach(var key in new[]{"frames","convCaches","temporalCaches","stateBytes","stateCapBytes","minTemporalKeys","maxTemporalKeys","featureSamples","featureRanges","decoderBeatValues","decoderDownbeatValues"})
@@ -127,7 +130,7 @@ static class ContinuousRhythmChecks
             Check(fake.Idles==1&&runtime.View("waiting",false).Model.State==(failIdle?RhythmModelState.Error:RhythmModelState.Ready));
             if(failIdle)Check(fake.Disposed&&runtime.View("waiting",false).Snapshot is null);
         }
-        count+=TimingChecks();
+        count+=AdapterTimingChecks();count+=TimingChecks();
         Console.WriteLine(JsonSerializer.Serialize(new{status="PASS_CONTINUOUS_V2_CHEAP",checks=count,modelCalls=0,hosts=0,audio=0}));return count;
     }
     static RhythmModelInfo InputLagExample(bool future,bool leftClipped=false,bool failCpu=false)
@@ -142,6 +145,7 @@ static class ContinuousRhythmChecks
                 Dequeue=origin+1000+i*100,PrePush=origin+1001+i*100,Send=origin+1002+i*100,Input=origin+1003+i*100,Emit=origin+1008+i*100,
                 Receipt=origin+1010+i*100,Returned=origin+1018+i*100,Finished=origin+1019+i*100,MemoryStart=sampled?origin+1011+i*100:0,MemoryEnd=sampled?origin+1013+i*100:0,
                 FramesBefore=i/2,FramesAfter=(i+1)/2,PushReturned=true,Validated=true,
+                Adapter=i%2==1?new WorkerAdapterSample(1,origin+1004+i*100,origin+1006+i*100,2,1000):new WorkerAdapterSample(2),
                 Cpu=sampled?new WorkerCpuSample(origin+1014+i*100,origin+1017+i*100,10_000_000+i*156_250,failCpu&&i==63?2:1):default});
         }
         long observed=origin+(future?2302:leftClipped?999:10000),dequeue=origin+(future?2300:leftClipped?1299:10300);
@@ -160,6 +164,24 @@ static class ContinuousRhythmChecks
         if(bytes.Length>65536)throw new Exception("Bounded timing fixture");
         using var file=new FileStream(output,FileMode.CreateNew,FileAccess.Write,FileShare.None);file.Write(bytes);file.Flush(true);
         Console.WriteLine("ACTUAL_SERVER_INPUT_LAG_DTO_SERIALIZED no model/audio/process");
+    }
+    static int AdapterTimingChecks()
+    {
+        int n=0;void Check(bool x){if(!x)throw new Exception("Adapter timing "+n);n++;}
+        WorkerRhythmReply reply=new(2,441,1,"priming",0,1000,100,200,90,210,[]);
+        var sample=new WorkerAdapterSample(1,120,180,2,1000);
+        Check(sample.Bind(2,1000,0,reply).Wire() is {Status:"available",Code:1,StartQpc:"120",EndQpc:"180"});
+        Check(sample.Bind(3,1000,0,reply).Code==6);Check(sample.Bind(2,1001,0,reply).Code==6);
+        Check(sample.Bind(2,1000,1,reply).Code==6);
+        Check((sample with{Start=99}).Bind(2,1000,0,reply).Code==5);
+        Check((sample with{End=201}).Bind(2,1000,0,reply).Code==5);
+        Check((sample with{Start=181}).Bind(2,1000,0,reply).Code==5);
+        Check(default(WorkerAdapterSample).Bind(2,1000,0,reply).Wire() is {Code:0,StartQpc:null,EndQpc:null});
+        Check(new WorkerAdapterSample(2,Epoch:2,Frequency:1000).Bind(2,1000,1,reply).Wire() is {Code:2,Status:"not-feature"});
+        foreach(string value in new[]{"null","{}","{\"status\":1,\"startQpc\":\"0\",\"endQpc\":\"120\"}","{\"status\":2,\"startQpc\":\"1\",\"endQpc\":null}","{\"status\":3,\"startQpc\":null,\"endQpc\":null,\"secret\":1}"})
+        {using var d=JsonDocument.Parse("{\"epoch\":2,\"frequency\":1000,\"adapterTiming\":"+value+"}");Check(PythonRhythmWorker.ParseAdapterTiming(d.RootElement).Code==4);}
+        using(var d=JsonDocument.Parse("{\"epoch\":2,\"frequency\":1000,\"adapterTiming\":{\"status\":3,\"startQpc\":null,\"endQpc\":null}}"))Check(PythonRhythmWorker.ParseAdapterTiming(d.RootElement).Code==3);
+        return n;
     }
     static int TimingChecks()
     {

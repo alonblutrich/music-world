@@ -52,7 +52,8 @@ public interface IRhythmRuntime:IDisposable
 // API-only bounded timing evidence. QPC values are opaque decimal strings, not browser clocks.
 public sealed record RhythmServiceTiming(long Epoch,long Start,long End,string? DequeueQpc,string? PrePushQpc,string? ParentSendQpc,
     string? WorkerInputQpc,string? WorkerEmitQpc,string? ParentReceiptQpc,string? PushReturnQpc,string? ServiceFinallyQpc,
-    string? MemorySampleStartQpc,string? MemorySampleEndQpc,bool ResetAttempted,bool PushReturned,bool ReplyValidated,string? ObservedQpc=null,string? EnqueueAttemptQpc=null,long? FramesBefore=null,long? FramesAfter=null);
+    string? MemorySampleStartQpc,string? MemorySampleEndQpc,bool ResetAttempted,bool PushReturned,bool ReplyValidated,string? ObservedQpc=null,string? EnqueueAttemptQpc=null,long? FramesBefore=null,long? FramesAfter=null,RhythmAdapterTiming? AdapterTiming=null);
+public sealed record RhythmAdapterTiming(string Status,int Code,string? StartQpc,string? EndQpc);
 public sealed record RhythmServiceCoverage(string Status,bool Contiguous,bool CoversFailedObservation,int RetainedRows,string? OldestDequeueQpc);
 public sealed record RhythmCpuTiming(long Epoch,long SourceEnd,long Frames,string SampleStartQpc,string SampleEndQpc,string TotalProcessorTicks);
 public sealed record RhythmInputLagFault(int Branch,long Epoch,long Start,long End,long SourceEpoch,long SourceEnd,string? SourceObservedQpc,

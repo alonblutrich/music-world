@@ -7,7 +7,7 @@ internal sealed class SystemRhythmClock:IRhythmClock
 { public long Frequency=>Stopwatch.Frequency;public long Now=>Stopwatch.GetTimestamp();public bool Compatible=>OperatingSystem.IsWindows()&&Stopwatch.IsHighResolution; }
 internal sealed record WorkerRhythmEvent(long Id,string Kind,long Target,long SupportEnd,long InputQpc,long DecisionQpc,long EmitQpc);
 internal sealed record WorkerRhythmReply(long Epoch,long InputEnd,long Frames,string State,long LastId,long Frequency,
-    long InputQpc,long EmitQpc,long ParentSendQpc,long ParentReceiptQpc,IReadOnlyList<WorkerRhythmEvent> Events);
+    long InputQpc,long EmitQpc,long ParentSendQpc,long ParentReceiptQpc,IReadOnlyList<WorkerRhythmEvent> Events,WorkerAdapterSample Adapter=default);
 internal interface IRhythmWorker:IDisposable
 {
     RhythmWorkerMemory? Memory=>null;
@@ -46,12 +46,27 @@ internal sealed record RhythmPublication(long Generation,long Epoch,int Rate,lon
 internal readonly record struct WorkerMemorySample(long Start,long End);
 // CPU ticks are cumulative TimeSpan ticks (100ns), never QPC ticks; status0 missing/1 available/2 query-failed/3 invalid-clock/4 backwards.
 internal readonly record struct WorkerCpuSample(long Start,long End,long Ticks,int Status);
+// Optional observation: no timing failure may change producer policy or manufacture a duration.
+internal readonly record struct WorkerAdapterSample(int Code,long Start=0,long End=0,long Epoch=0,long Frequency=0)
+{
+    internal WorkerAdapterSample Bind(long epoch,long frequency,long framesBefore,WorkerRhythmReply reply)
+    {
+        if(Code==0)return default;
+        if(Code is 3 or 4)return new(Code);
+        if(Epoch!=epoch||Frequency!=frequency||reply.Frames-framesBefore!=(Code==1?1:0))return new(6);
+        if(Code==2)return new(2);
+        return Start<reply.InputQpc||End<Start||End>reply.EmitQpc?new(5):this;
+    }
+    internal RhythmAdapterTiming Wire()=>Code==1?new("available",1,RhythmServiceStamp.Q(Start),RhythmServiceStamp.Q(End)):
+        Code==2?new("not-feature",2,null,null):new("unavailable",Code,null,null);
+}
 internal struct RhythmServiceStamp
 {
     public long Epoch,Start,End,Observed,Enqueue,Dequeue,PrePush,Send,Input,Emit,Receipt,Returned,Finished,MemoryStart,MemoryEnd,FramesBefore,FramesAfter;
     public WorkerCpuSample Cpu;
+    public WorkerAdapterSample Adapter;
     public bool ResetAttempted,PushReturned,Validated;
-    internal readonly RhythmServiceTiming Wire()=>new(Epoch,Start,End,Q(Dequeue),Q(PrePush),Q(Send),Q(Input),Q(Emit),Q(Receipt),Q(Returned),Q(Finished),Q(MemoryStart),Q(MemoryEnd),ResetAttempted,PushReturned,Validated,Q(Observed),Q(Enqueue),FramesBefore>=0?FramesBefore:null,FramesAfter>=0?FramesAfter:null);
+    internal readonly RhythmServiceTiming Wire()=>new(Epoch,Start,End,Q(Dequeue),Q(PrePush),Q(Send),Q(Input),Q(Emit),Q(Receipt),Q(Returned),Q(Finished),Q(MemoryStart),Q(MemoryEnd),ResetAttempted,PushReturned,Validated,Q(Observed),Q(Enqueue),FramesBefore>=0?FramesBefore:null,FramesAfter>=0?FramesAfter:null,Adapter.Wire());
     internal static string? Q(long n)=>n>0?n.ToString(System.Globalization.CultureInfo.InvariantCulture):null;
 }
 internal sealed class RhythmTimingTracker(long frequency,long generation)
@@ -433,7 +448,7 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
                     if(!CaptureCallIsCurrent(serviceWorker,tracker?.Generation??generation,block.Epoch))continue;
                     idleSent=false;stamp.FramesBefore=lastFrames;stamp.PrePush=clock.Now;var reply=serviceWorker!.Push(block);stamp.Returned=clock.Now;stamp.PushReturned=true;stamp.FramesAfter=reply.Frames;
                     stamp.Send=reply.ParentSendQpc;stamp.Input=reply.InputQpc;stamp.Emit=reply.EmitQpc;stamp.Receipt=reply.ParentReceiptQpc;
-                    ValidateReply(reply,block,clock.Frequency,lastId,lastFrames);stamp.Validated=true;lastFrames=reply.Frames;
+                    ValidateReply(reply,block,clock.Frequency,lastId,lastFrames);stamp.Validated=true;stamp.Adapter=reply.Adapter.Bind(block.Epoch,clock.Frequency,lastFrames,reply);lastFrames=reply.Frames;
                     bool mutationGate=false,idleForLimit=false;
                     try
                     {

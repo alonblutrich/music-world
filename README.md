@@ -39,6 +39,15 @@ The launcher starts only the server. Open [the local interface](http://127.0.0.1
 **This repository is not a complete portable learned-mode package.** The optional mode reads ignored `.local/rhythm-zero.json` and requires an independently provisioned compatible Python interpreter, exact hash-checked private worker/runtime modules, verified model weights and dependency assets. These assets and machine-specific configuration are not distributed here; there is no automatic download or installer. Cold startup can be lengthy.
 
 `dev.cmd run` can select learned mode only when valid local prerequisites already exist. Do not commit personal configuration, weights or runtime assets to make the clone appear portable. Weight/dependency licensing must be settled before separate redistribution; this checkpoint grants no new license.
+### Optional Valley roof profile
+
+When the separate learned prerequisites above are already available, use the existing opt-in command:
+
+```bat
+dev.cmd run --reviewed-profile
+```
+
+After the server starts, this opens the normal local interface with the visual, material and roof-response switches enabled. Select **Valley**, then click **Start** explicitly. No capture or music playback starts automatically. This optional roof geometry requires the private learned prerequisites; a clean clone running `--local-response` remains a native-analysis preview and does not provide the same roof response. Reduced-motion preferences may suppress the effect. Stop ends capture; close the application normally to dispose of its owned worker.
 
 ## Data flow
 
@@ -68,14 +77,15 @@ Protected content, exclusive-mode playback, unavailable devices and unsupported 
 
 **Source preview, not a finished release.** The visual improvements above are partial progress; acoustic synchronization, full design acceptance, sustained smoothness and production readiness have not been established.
 
-- **Presentation hitches: open.** A one-workstation user-music observation reached the 15-minute target, but a later gap detected through Stop failed the strict continuity check. A separate short music-input/direct-Stop check had a 19.1 ms maximum observed frame interval; it does not prove the cause was fixed or establish another 15-minute pass.
+- **Earlier Valley observation:** one fixed-Valley run lasted 903.947 seconds after Ready without an observed producer or presentation failure, with 62 quiet rearms. This is scoped evidence from that earlier configuration, not continuously available sound or 15-minute roof-response endurance.
+- **Current optional roof preview:** a separate short combined trial showed positive building-uniform submission and constrained sampled-motion acceptance of roof rise/return, grounding and rings. Its maximum observed frame interval was 50.3 ms. The current roof value returns to zero on Stop while historical draw-submission counters remain retained until a new Start. This does not establish uninterrupted rebound, full smoothness, per-hit musical attribution, acoustic synchronization, adaptation or a cause fix; bright-facade contrast remains a limitation.
 - **Percussion coverage and generalization: open.** Experimental beat/downbeat or native attack output does not establish consistently correct musical response.
 - **Measurement limits:** browser RAF, source-only model scores, internal event emission and CPU-submitted cues are different measurements; none alone proves GPU/display or acoustic timing. Diagnostic work coverage is not a hitch fix.
 
 <details>
 <summary>Validation scope and historical baseline</summary>
 
-For the current preview, selected existing geometry, renderer and local-response checks passed, along with 36 portable observer checks. The observer retains bounded work-timing evidence in both learned and local QA modes. These checks are not browser, GPU, listening or musicality acceptance.
+For this source checkpoint, the focused portable local-response checks and actual-app wiring checks passed. The existing affected startup-policy checks also passed on the byte-matching private startup source before it was copied here; no full rebuild was repeated for that copy. These synthetic checks cover source gates, the roof carrier and bounded positive draw-submission history, not GPU/display, listening or general musicality acceptance. Earlier portable observer checks remain historical evidence.
 
 The earlier release baseline passed `dev.cmd build` with SDK 9.0.321 and `dev.cmd test`: 131 default synthetic assertions, four additional managed modes, wire-fixture serialization and twelve selected Node checks on Node 24.22.3. That full result is historical; it was not freshly rerun in full for this preview. The command checks the Node prerequisite and stops on failure.
 

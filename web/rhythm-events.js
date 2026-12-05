@@ -49,9 +49,22 @@ function runtimeTimingView(value,generation){
    const previousServices=[];
    for(const row of v.previousServices){
     const rowKeys=['epoch','start','end',...serviceClocks,...serviceFlags,'framesBefore','framesAfter'];
-    if(!shape(row,rowKeys)||!['epoch','start','end'].every(k=>safe(row[k]))||row.end<row.start||!serviceClocks.every(k=>clock(row[k]))||!serviceFlags.every(k=>typeof row[k]==='boolean')||
+    if(!(shape(row,rowKeys)||shape(row,[...rowKeys,'adapterTiming']))||!['epoch','start','end'].every(k=>safe(row[k]))||row.end<row.start||!serviceClocks.every(k=>clock(row[k]))||!serviceFlags.every(k=>typeof row[k]==='boolean')||
       !['framesBefore','framesAfter'].every(k=>row[k]===null||safe(row[k]))||(row.pushReturned&&(row.framesBefore===null||row.framesAfter===null||row.framesAfter<row.framesBefore||row.framesAfter-row.framesBefore>1)))return unavailable('invalid');
-    previousServices.push(Object.freeze(pick(row,rowKeys)));
+    const absent=code=>Object.freeze({status:'unavailable',code,startQpc:null,endQpc:null,preMs:null,adapterMs:null,postMs:null});
+    let adapterTiming=absent(0);const a=row.adapterTiming;
+    if(a!==undefined&&a!==null){
+     adapterTiming=absent(4);
+     if(shape(a,['status','code','startQpc','endQpc'])&&safe(a.code)&&a.code<=6){
+      if(a.status==='unavailable'&&[0,3,4,5,6].includes(a.code)&&a.startQpc===null&&a.endQpc===null)adapterTiming=absent(a.code);
+      else if(a.status==='not-feature'&&a.code===2&&a.startQpc===null&&a.endQpc===null&&safe(row.framesBefore)&&row.framesAfter===row.framesBefore&&row.pushReturned&&row.replyValidated)adapterTiming=Object.freeze({...absent(2),status:'not-feature'});
+      else if(a.status==='available'&&a.code===1&&a.startQpc!==null&&a.endQpc!==null&&clock(a.startQpc)&&clock(a.endQpc)&&row.pushReturned&&row.replyValidated&&row.framesAfter-row.framesBefore===1&&row.workerInputQpc!==null&&row.workerEmitQpc!==null){
+       const x=[row.workerInputQpc,a.startQpc,a.endQpc,row.workerEmitQpc].map(BigInt),d=x.slice(1).map((v,i)=>v-x[i]);
+       adapterTiming=d.every(v=>v>=0n&&v<=BigInt(Number.MAX_SAFE_INTEGER))?Object.freeze({status:'available',code:1,startQpc:a.startQpc,endQpc:a.endQpc,preMs:Number(d[0])*1000/value.qpcFrequency,adapterMs:Number(d[1])*1000/value.qpcFrequency,postMs:Number(d[2])*1000/value.qpcFrequency}):absent(5);
+      }
+     }
+    }
+    previousServices.push(Object.freeze({...pick(row,rowKeys),adapterTiming}));
    }
    const c=v.coverage,coverageKeys=['status','contiguous','coversFailedObservation','retainedRows','oldestDequeueQpc'];
    if(!shape(c,coverageKeys)||!['COVERED','LEFT_CLIPPED','UNKNOWN'].includes(c.status)||typeof c.contiguous!=='boolean'||typeof c.coversFailedObservation!=='boolean'||c.retainedRows!==previousServices.length||!clock(c.oldestDequeueQpc))return unavailable('invalid');

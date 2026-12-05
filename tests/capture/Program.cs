@@ -32,7 +32,7 @@ if(args.Length==1&&args[0]=="--local-response-startup-checks")
         started.Cancel();
         Assert(opens==1&&opened is {UseShellExecute:true}&&opened.FileName==ReviewedProfileBrowser.Url&&opened.Arguments==""&&opened.ArgumentList.Count==0,"Readiness opens exactly fixed reviewed URL at most once");
         var uri=new Uri(opened!.FileName);
-        Assert(uri.IsLoopback&&uri.Port==8765&&uri.Query=="?nativeMaterialAccent=1&frameRecovery=1&visualProfile=1"&&!uri.Query.Contains("qaSession")&&!uri.Query.Contains("Record"),"Reviewed URL has only approved profile switches");
+        Assert(uri.IsLoopback&&uri.Port==8765&&uri.Query=="?nativeMaterialAccent=1&frameRecovery=1&visualProfile=1&nativeRoofIntensity=1"&&!uri.Query.Contains("qaSession")&&!uri.Query.Contains("Record"),"Reviewed URL has only approved profile switches");
     }
     using(var started=new CancellationTokenSource()){new ReviewedProfileBrowser(false,_=>throw new Exception("Legacy must not navigate")).Bind(started.Token);started.Cancel();Assert(opens==1,"No-argument browser behavior unchanged");}
     int failedOpens=0;var originalError=Console.Error;using(var error=new StringWriter())

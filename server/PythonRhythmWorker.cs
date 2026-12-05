@@ -183,7 +183,8 @@ internal sealed class PythonRhythmWorker(string configPath,IRhythmClock clock):I
     }
     internal static WorkerRhythmReply ParseReply(JsonElement r,long sent,long received)
     {
-        Schema(r,"op","protocolVersion","epoch","inputEnd","frames","state","lastId","frequency","inputQpc","emitQpc","events","workerState");RequireVersion(r);
+        string[] keys=["op","protocolVersion","epoch","inputEnd","frames","state","lastId","frequency","inputQpc","emitQpc","events","workerState"];
+        Schema(r,r.TryGetProperty("adapterTiming",out _)?[..keys,"adapterTiming"]:keys);RequireVersion(r);
         if(r.GetProperty("op").GetString()!="pcm")throw new InvalidDataException("Unexpected rhythm reply");
         var array=r.GetProperty("events");if(array.ValueKind!=JsonValueKind.Array||array.GetArrayLength()>16)throw new InvalidDataException("Rhythm event cap");
         var events=new List<WorkerRhythmEvent>(16);
@@ -191,7 +192,20 @@ internal sealed class PythonRhythmWorker(string configPath,IRhythmClock clock):I
         {Schema(e,"id","kind","target","supportEnd","inputQpc","decisionQpc","emitQpc");events.Add(new(Integer(e,"id"),e.GetProperty("kind").GetString()??"",Integer(e,"target"),Integer(e,"supportEnd"),Qpc(e,"inputQpc"),Qpc(e,"decisionQpc"),Qpc(e,"emitQpc")));}
         long frames=Integer(r,"frames",1_440_000);ParseWorkerState(r.GetProperty("workerState"),frames);
         string mode=r.GetProperty("state").GetString()??"";if(mode is not("priming" or "available"))throw new InvalidDataException("Continuous state required");
-        return new(Integer(r,"epoch"),Integer(r,"inputEnd"),frames,mode,Integer(r,"lastId"),Integer(r,"frequency"),Qpc(r,"inputQpc"),Qpc(r,"emitQpc"),sent,received,events);
+        return new(Integer(r,"epoch"),Integer(r,"inputEnd"),frames,mode,Integer(r,"lastId"),Integer(r,"frequency"),Qpc(r,"inputQpc"),Qpc(r,"emitQpc"),sent,received,events,ParseAdapterTiming(r));
+    }
+    internal static WorkerAdapterSample ParseAdapterTiming(JsonElement reply)
+    {
+        if(!reply.TryGetProperty("adapterTiming",out var value))return default;
+        // This optional observation is not part of model/queue/cue qualification.
+        try
+        {
+            Schema(value,"status","startQpc","endQpc");int code=(int)Integer(value,"status",3);
+            if(code==1)return new(1,Qpc(value,"startQpc"),Qpc(value,"endQpc"),Integer(reply,"epoch"),Integer(reply,"frequency"));
+            if(code is not(2 or 3)||value.GetProperty("startQpc").ValueKind!=JsonValueKind.Null||value.GetProperty("endQpc").ValueKind!=JsonValueKind.Null)return new(4);
+            return new(code,Epoch:Integer(reply,"epoch"),Frequency:Integer(reply,"frequency"));
+        }
+        catch(Exception error) when(error is InvalidDataException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException){return new(4);}
     }
     JsonDocument Exchange<T>(T header,ReadOnlySpan<byte> pcm,int timeoutMs,out long received)
     {

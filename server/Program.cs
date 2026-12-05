@@ -58,7 +58,7 @@ internal static class NormalResponseStartup
 // Fixed opt-in browser navigation only; readiness never starts capture or owns the browser process.
 internal sealed class ReviewedProfileBrowser(bool enabled,Action<ProcessStartInfo> open)
 {
-    internal const string Url="http://127.0.0.1:8765/?nativeMaterialAccent=1&frameRecovery=1&visualProfile=1";
+    internal const string Url="http://127.0.0.1:8765/?nativeMaterialAccent=1&frameRecovery=1&visualProfile=1&nativeRoofIntensity=1";
     int attempted;
     internal void Bind(CancellationToken applicationStarted)
     {
