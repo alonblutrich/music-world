@@ -1,6 +1,7 @@
 using MusicWorld;
 using System.Runtime.InteropServices;
 if(args.Length==1&&args[0]=="--rhythm-suppression-checks"){await RhythmSuppressionChecks.Run();return;}
+if(args.Length is 1 or 2&&args[0]=="--deadline-recovery-checks"){ContinuousRhythmChecks.DeadlineRecovery(args.Length==2?args[1]:null);return;}
 if(args.Length==1&&args[0]=="--source-continuity-checks"){await ContinuousRhythmChecks.SourceContinuity();return;}
 if(args.Length==1&&args[0]=="--local-response-startup-checks")
 {

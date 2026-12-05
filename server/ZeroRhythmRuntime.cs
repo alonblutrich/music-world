@@ -56,6 +56,7 @@ internal struct RhythmServiceStamp
 }
 internal sealed class RhythmTimingTracker(long frequency,long generation)
 {
+    internal long Generation=>generation;
     const long Safe=9_007_199_254_740_991;readonly long timingFrequency=frequency>0?frequency:1;
     long firstEpoch,firstStart,firstEnd,firstObserved,firstTap,firstEnqueue,firstDequeue;
     readonly RhythmServiceStamp[] services=new RhythmServiceStamp[64];int next,retained;
@@ -132,7 +133,9 @@ internal sealed class RhythmTimingTracker(long frequency,long generation)
 // Single producer is the existing audio owner; model/pipe is a separate owned worker.
 public sealed class ZeroRhythmRuntime:IRhythmRuntime
 {
-    readonly object workerGate=new();readonly IRhythmClock clock;readonly Func<IRhythmWorker> workerFactory;
+    readonly object workerGate=new(),recoveryGate=new();readonly bool deadlineRecoveryEnabled;
+    RhythmDeadlineRecovery deadlineRecovery=new("disabled",0,0,null,null,null,null,null,null,null);
+    readonly IRhythmClock clock;readonly Func<IRhythmWorker> workerFactory;
     readonly ConcurrentQueue<MonoRhythmBlock> queue=new();readonly AutoResetEvent wake=new(false);
     readonly Thread thread;readonly bool configured;int queued,active,ready,disposed,limit;
     long epochCounter,generation,sourceResets,queueOverflows,rawEvents,silenceRejected,staleRejected,cancelledRejected,futureRejected;
@@ -141,10 +144,12 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
     RhythmSource source=new(0,0,0,0,0,0,false);RhythmPublication? publication;
     RhythmTimingTracker? timings;RhythmRuntimeTiming? firstInputLag;
     int supported;RhythmWorkerMemory? lastMemory;RhythmInitialization? lastInitialization;RhythmWorkerState? lastState;
-    public ZeroRhythmRuntime(string localConfigPath):this(()=>new PythonRhythmWorker(localConfigPath,new SystemRhythmClock()),new SystemRhythmClock(),File.Exists(localConfigPath)){}
-    internal ZeroRhythmRuntime(Func<IRhythmWorker> workerFactory,IRhythmClock clock,bool configured=true)
+    public ZeroRhythmRuntime(string localConfigPath):this(localConfigPath,false){}
+    internal ZeroRhythmRuntime(string localConfigPath,bool deadlineRecovery):this(()=>new PythonRhythmWorker(localConfigPath,new SystemRhythmClock()),new SystemRhythmClock(),File.Exists(localConfigPath),deadlineRecovery){}
+    internal ZeroRhythmRuntime(Func<IRhythmWorker> workerFactory,IRhythmClock clock,bool configured=true,bool deadlineRecovery=false)
     {
-        this.workerFactory=workerFactory;this.clock=clock;this.configured=configured;
+        this.workerFactory=workerFactory;this.clock=clock;this.configured=configured;deadlineRecoveryEnabled=deadlineRecovery;
+        this.deadlineRecovery=new(deadlineRecovery?"none":"disabled",0,0,null,null,null,null,null,null,null);
         modelState=configured?RhythmModelState.Unloaded:RhythmModelState.Unconfigured;
         thread=new Thread(Work){IsBackground=true,Name="Music World local rhythm"};thread.Start();
     }
@@ -158,10 +163,14 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
     internal bool CanAccept=>configured&&Volatile.Read(ref active)==1&&Volatile.Read(ref ready)==1&&Volatile.Read(ref limit)==0&&Volatile.Read(ref disposed)==0;
     public void BeginSession(long nextGeneration)
     {
-        Volatile.Write(ref timings,new RhythmTimingTracker(clock.Frequency,nextGeneration));Volatile.Write(ref firstInputLag,null);
-        generation=nextGeneration;Volatile.Write(ref active,1);Volatile.Write(ref limit,0);Volatile.Write(ref supported,0);
-        Volatile.Write(ref publication,null);availability=configured?RhythmAvailability.Preparing:RhythmAvailability.Inactive;
-        var old=Volatile.Read(ref source);Volatile.Write(ref source,new(0,0,0,0,checked(old.Revision+1),0,false));
+        lock(recoveryGate)
+        {
+            Volatile.Write(ref timings,new RhythmTimingTracker(clock.Frequency,nextGeneration));Volatile.Write(ref firstInputLag,null);
+            generation=nextGeneration;Volatile.Write(ref deadlineRecovery,new(deadlineRecoveryEnabled?"none":"disabled",0,nextGeneration,null,null,null,null,null,null,null));
+            Volatile.Write(ref active,1);Volatile.Write(ref limit,0);Volatile.Write(ref supported,0);
+            Volatile.Write(ref publication,null);availability=configured?RhythmAvailability.Preparing:RhythmAvailability.Inactive;
+            var old=Volatile.Read(ref source);Volatile.Write(ref source,new(0,0,0,0,checked(old.Revision+1),0,false));
+        }
     }
     public IRhythmSourceTap CreateSourceTap(int sampleRate,int channels)
     {
@@ -171,6 +180,11 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
     }
     internal long NewEpoch(int rate,RhythmAvailability reason=RhythmAvailability.Priming)
     {
+        if(deadlineRecoveryEnabled){lock(recoveryGate)return AdvanceSourceEpoch(rate,reason);}
+        return AdvanceSourceEpoch(rate,reason);
+    }
+    long AdvanceSourceEpoch(int rate,RhythmAvailability reason)
+    {
         long epoch=NextChecked(ref epochCounter);NextChecked(ref sourceResets);Drain();
         var old=Volatile.Read(ref source);
         Volatile.Write(ref source,new(epoch,rate,0,0,checked(old.Revision+1),0,old.Sound));Volatile.Write(ref publication,null);
@@ -178,12 +192,22 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
     }
     internal void Observe(long epoch,int rate,long end,long observed)
     {
+        if(deadlineRecoveryEnabled){lock(recoveryGate)ObserveCurrent(epoch,rate,end,observed);}
+        else ObserveCurrent(epoch,rate,end,observed);
+    }
+    void ObserveCurrent(long epoch,int rate,long end,long observed)
+    {
         var s=Volatile.Read(ref source);if(s.Epoch!=epoch)return;
         Volatile.Write(ref source,s with{Rate=rate,End=end,Observed=observed});
     }
     internal bool Submit(MonoRhythmBlock block)
     {
-        if(!CanAccept||block.Epoch!=Volatile.Read(ref source).Epoch)return false;
+        if(deadlineRecoveryEnabled){lock(recoveryGate)return EnqueueCurrent(block);}
+        return EnqueueCurrent(block);
+    }
+    bool EnqueueCurrent(MonoRhythmBlock block)
+    {
+        if(!CanAccept||block.Epoch!=Volatile.Read(ref source).Epoch||deadlineRecoveryEnabled&&Volatile.Read(ref deadlineRecovery).Status=="requested")return false;
         int reserved=Interlocked.Increment(ref queued);if(reserved>32){Interlocked.Decrement(ref queued);NextChecked(ref queueOverflows);return false;}
         var tracker=Volatile.Read(ref timings);block.StampEnqueue(clock.Now,tracker);tracker?.Submitted(reserved);
         queue.Enqueue(block);wake.Set();return true;
@@ -191,19 +215,29 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
     void Drain(){while(queue.TryDequeue(out var b)){Interlocked.Decrement(ref queued);b.Dispose();}}
     public void Stop()
     {
-        Volatile.Write(ref active,0);Drain();Volatile.Write(ref publication,null);
-        var s=Volatile.Read(ref source);Volatile.Write(ref source,s with{Revision=checked(s.Revision+1),CancelThrough=s.End,Sound=false});
-        availability=RhythmAvailability.Inactive;wake.Set();
+        lock(recoveryGate)
+        {
+            Volatile.Write(ref active,0);
+            var r=deadlineRecovery;if(r.Status is "requested" or "priming")Volatile.Write(ref deadlineRecovery,r with{Status="cancelled",EndedQpc=RhythmServiceStamp.Q(clock.Now),Reason="stop"});
+            Drain();Volatile.Write(ref publication,null);
+            var s=Volatile.Read(ref source);Volatile.Write(ref source,s with{Revision=checked(s.Revision+1),CancelThrough=s.End,Sound=false});
+            availability=RhythmAvailability.Inactive;wake.Set();
+        }
     }
     public void SetSourceSignal(string signal)
+    {
+        if(deadlineRecoveryEnabled){lock(recoveryGate)SetCurrentSourceSignal(signal);}
+        else SetCurrentSourceSignal(signal);
+    }
+    void SetCurrentSourceSignal(string signal)
     {
         var s=Volatile.Read(ref source);bool sound=signal=="sound";
         // Cancellation boundary advances through every observed quiet/stale interval;
         // rearm also rejects pre-rearm replies instead of replaying their history.
         if(!sound||!s.Sound)Volatile.Write(ref source,s with{Sound=sound,CancelThrough=s.End,Revision=checked(s.Revision+(!sound&&s.Sound||sound&&!s.Sound?1:0))});
     }
-    RhythmModelInfo Model()=>new("zero-local",modelState,double.IsFinite(Volatile.Read(ref warmup))?Volatile.Read(ref warmup):null,error,Interlocked.Read(ref rawEvents),Interlocked.Read(ref silenceRejected),
-        Interlocked.Read(ref staleRejected),Interlocked.Read(ref cancelledRejected),Interlocked.Read(ref futureRejected),Interlocked.Read(ref sourceResets),Interlocked.Read(ref queueOverflows),null,2,"continuous",MaxFeatureIndex,worker?.Memory??lastMemory,worker?.Initialization??lastInitialization,worker?.State??lastState,Volatile.Read(ref firstInputLag)??Volatile.Read(ref timings)?.View());
+    RhythmModelInfo Model()=>new("zero-local",deadlineRecoveryEnabled&&modelState!=RhythmModelState.Error&&Volatile.Read(ref deadlineRecovery).Status is "requested" or "priming" or "failed"?RhythmModelState.Preparing:modelState,double.IsFinite(Volatile.Read(ref warmup))?Volatile.Read(ref warmup):null,error,Interlocked.Read(ref rawEvents),Interlocked.Read(ref silenceRejected),
+        Interlocked.Read(ref staleRejected),Interlocked.Read(ref cancelledRejected),Interlocked.Read(ref futureRejected),Interlocked.Read(ref sourceResets),Interlocked.Read(ref queueOverflows),null,2,"continuous",MaxFeatureIndex,worker?.Memory??lastMemory,worker?.Initialization??lastInitialization,worker?.State??lastState,Volatile.Read(ref firstInputLag)??Volatile.Read(ref timings)?.View(),deadlineRecoveryEnabled?Volatile.Read(ref deadlineRecovery):null);
     public RhythmView View(string signal,bool capturing)
     {
         var model=Model();if(!capturing||Volatile.Read(ref active)==0)return new(RhythmAvailability.Inactive,model,null);
@@ -211,6 +245,7 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
         if(Volatile.Read(ref supported)==0)return new(RhythmAvailability.Unsupported,model,null);
         if(modelState==RhythmModelState.Error)return new(RhythmAvailability.Error,model,null);
         if(Volatile.Read(ref limit)==1)return new(RhythmAvailability.Limit,model,null);
+        if(deadlineRecoveryEnabled&&Volatile.Read(ref deadlineRecovery).Status is "requested" or "priming")return new(RhythmAvailability.Priming,model,null);
         if(modelState!=RhythmModelState.Ready)return new(RhythmAvailability.Preparing,model,null);
         if(signal=="silence")return new(RhythmAvailability.Silence,model,null);
         if(signal is "stale" or "waiting")return new(signal=="stale"?RhythmAvailability.Stale:RhythmAvailability.Priming,model,null);
@@ -244,19 +279,100 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
         // EXACT original short-circuit operands: second Now is read only if first comparison is false.
         ageNow=0;return observed>(futureNow=clock.Now)||((ageNow=clock.Now)-observed)*1000.0/clock.Frequency>250;
     }
-    void Fault(string code)
+    // Exactly one opt-in age recovery per capture. The existing source owner applies the epoch.
+    bool RequestDeadlineRecovery(MonoRhythmBlock b,long dequeue,long futureNow,long ageNow,RhythmSource s)
     {
-        lastMemory=worker?.Memory??lastMemory;lastInitialization=worker?.Initialization??lastInitialization;lastState=worker?.State??lastState;
-        error=code;modelState=RhythmModelState.Error;Volatile.Write(ref ready,0);Volatile.Write(ref publication,null);Drain();
-        try{worker?.Dispose();}catch{}worker=null;availability=RhythmAvailability.Error;
+        if(!deadlineRecoveryEnabled)return false;
+        lock(recoveryGate)
+        {
+            if(Volatile.Read(ref active)==0||b.Epoch!=source.Epoch||!ReferenceEquals(b.Timing,Volatile.Read(ref timings)))return true; // Stop/source replacement cancels old work.
+            s=Volatile.Read(ref source);
+            if(b.Timing is not null)Interlocked.CompareExchange(ref firstInputLag,b.Timing.FreezeFault(b,dequeue,futureNow,ageNow,Volatile.Read(ref queued),s),null);
+            if(deadlineRecovery.Attempts!=0||b.Observed<=0||b.Observed>dequeue||dequeue>futureNow||futureNow>ageNow||
+                b.EnqueueAttempt<b.Observed||b.EnqueueAttempt>dequeue||s.Epoch!=b.Epoch||s.Rate!=b.Rate||s.End<b.End||s.Observed<b.Observed||s.Observed>ageNow)return false;
+            Volatile.Write(ref deadlineRecovery,new("requested",1,generation,b.Epoch,null,RhythmServiceStamp.Q(ageNow),null,null,null,"input-age"));
+            Volatile.Write(ref publication,null);Drain();availability=RhythmAvailability.Priming;wake.Set();return true;
+        }
+    }
+    void CheckRecoveryDeadline()
+    {
+        if(!deadlineRecoveryEnabled)return;bool failed=false;long expectedGeneration=Volatile.Read(ref generation);
+        lock(recoveryGate)
+        {
+            var r=deadlineRecovery;
+            if(r.Status is "requested" or "priming")
+            {
+                long now=clock.Now;bool valid=long.TryParse(r.RequestedQpc,out long requested)&&now>=requested;
+                if(!valid||Elapsed(requested,now)>250||r.Status=="priming"&&source.Epoch!=r.ToEpoch)
+                {Volatile.Write(ref deadlineRecovery,r with{Status="failed",EndedQpc=RhythmServiceStamp.Q(now),Reason=!valid?"clock":r.Status=="priming"&&source.Epoch!=r.ToEpoch?"source-changed":"deadline"});failed=true;}
+            }
+            else failed=r.Status=="failed"&&modelState!=RhythmModelState.Error;
+        }
+        if(failed)Fault("worker-input-lag",expectedGeneration);
+    }
+    bool ResumeDeadlineRecovery(MonoRhythmBlock b,WorkerRhythmReply reply)
+    {
+        if(!deadlineRecoveryEnabled)return true;
+        lock(recoveryGate)
+        {
+            var r=deadlineRecovery;if(r.Status!="priming")return r.Status is not("requested" or "failed" or "cancelled");
+            long now=clock.Now;
+            if(r.Generation!=generation||r.ToEpoch!=b.Epoch||!long.TryParse(r.RequestedQpc,out long requested)||now<requested||Elapsed(requested,now)>250)
+            {Volatile.Write(ref deadlineRecovery,r with{Status="failed",EndedQpc=RhythmServiceStamp.Q(now),Reason="deadline"});wake.Set();return false;}
+            if(reply.Frames>=3){Volatile.Write(ref deadlineRecovery,r with{Status="resumed",ResumedQpc=RhythmServiceStamp.Q(now),EndedQpc=RhythmServiceStamp.Q(now),Reason="input-age"});modelState=RhythmModelState.Ready;}
+            return true;
+        }
+    }
+    void RetirePriorCaptureWorker(IRhythmWorker? owned)
+    {
+        // A new explicit capture may cold-initialize after an invalid old worker. Never restart a failed current generation.
+        if(owned is null)return;bool retire=false;
+        lock(recoveryGate)
+        {
+            if(modelState==RhythmModelState.Error)return;
+            lock(workerGate)
+            {
+                if(ReferenceEquals(worker,owned))
+                {
+                    worker=null;Volatile.Write(ref ready,0);Volatile.Write(ref publication,null);Drain();
+                    modelState=Volatile.Read(ref active)==1?RhythmModelState.Preparing:RhythmModelState.Unloaded;
+                    availability=Volatile.Read(ref active)==1?RhythmAvailability.Preparing:RhythmAvailability.Inactive;retire=true;
+                }
+            }
+        }
+        if(retire){try{owned.Dispose();}catch{}}
+    }
+    bool CaptureCallIsCurrent(IRhythmWorker? owned,long ownerGeneration,long epoch)
+        =>!deadlineRecoveryEnabled||ownerGeneration==generation&&ReferenceEquals(worker,owned)&&CanAccept&&epoch==Volatile.Read(ref source).Epoch;
+    void CaptureCallFailed(string code,IRhythmWorker? owned,long ownerGeneration)=>Fault(code,ownerGeneration,owned);
+    bool CaptureIdle(IRhythmWorker owned,long ownerGeneration,string code="worker-reset")
+    {try{owned.Idle();return true;}catch{CaptureCallFailed(code,owned,ownerGeneration);return false;}}
+    void Fault(string code,long? expectedGeneration=null,IRhythmWorker? expectedWorker=null)
+    {
+        bool staleCapture=false;IRhythmWorker? doomed=null;
+        lock(recoveryGate)
+        {
+            if(deadlineRecoveryEnabled&&expectedWorker is not null&&expectedGeneration.HasValue&&
+                (expectedGeneration!=generation||Volatile.Read(ref active)==0))staleCapture=true;
+            else
+            {
+                if(deadlineRecoveryEnabled&&(expectedGeneration.HasValue&&expectedGeneration!=generation||expectedWorker is not null&&!ReferenceEquals(worker,expectedWorker)))return;
+                var r=deadlineRecovery;if(r.Attempts>0&&r.Status!="cancelled")Volatile.Write(ref deadlineRecovery,r with{Status="failed",EndedQpc=r.Status=="failed"?r.EndedQpc:RhythmServiceStamp.Q(clock.Now),Reason=r.Status=="failed"?r.Reason:"hard-error"});
+                error=code;modelState=RhythmModelState.Error;Volatile.Write(ref ready,0);Volatile.Write(ref publication,null);Drain();doomed=worker;worker=null;availability=RhythmAvailability.Error;
+            }
+        }
+        if(staleCapture){RetirePriorCaptureWorker(expectedWorker);return;}
+        lastMemory=doomed?.Memory??lastMemory;lastInitialization=doomed?.Initialization??lastInitialization;lastState=doomed?.State??lastState;
+        try{doomed?.Dispose();}catch{}
     }
     void Work()
     {
-        long childEpoch=0,lastId=0,lastFrames=0,expired=0,overflow=0;var history=new List<ReceivedRhythm>(16);var suppressed=new List<RhythmSuppressionV1>(16);bool idleSent=true;
+        long childEpoch=0,childGeneration=0,lastId=0,lastFrames=0,expired=0,overflow=0;var history=new List<ReceivedRhythm>(16);var suppressed=new List<RhythmSuppressionV1>(16);bool idleSent=true;
         try
         {
             while(Volatile.Read(ref disposed)==0)
             {
+                CheckRecoveryDeadline();
                 if(configured&&worker is null&&modelState!=RhythmModelState.Error&&Volatile.Read(ref active)==1&&Volatile.Read(ref supported)==1)
                 {
                     try
@@ -271,23 +387,31 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
                         }
                         worker.Initialize();
                         if(Volatile.Read(ref disposed)!=0)break;
-                        // Stop during preparation may retain warmth only after a valid idle ACK.
-                        if(Volatile.Read(ref active)==0){worker.Idle();idleSent=true;childEpoch=0;}
-
+                        // Initialization is runtime-global; only this subsequent Idle is capture-owned.
+                        bool needsIdle;long idleGeneration;
+                        lock(recoveryGate){needsIdle=Volatile.Read(ref active)==0;idleGeneration=generation;}
+                        if(needsIdle)
+                        {
+                            bool acknowledged=CaptureIdle(candidate,idleGeneration,"worker-initialization");idleSent=true;childEpoch=childGeneration=0;
+                            if(!acknowledged||!ReferenceEquals(worker,candidate))continue;
+                        }
                         Volatile.Write(ref warmup,Elapsed(start,clock.Now));modelState=RhythmModelState.Ready;Volatile.Write(ref ready,1);
                     }
                     catch{Fault("worker-initialization");}
                 }
                 if(worker is not null&&childEpoch!=0&&childEpoch!=Volatile.Read(ref source).Epoch)
                 {
-                    try{worker.Idle();}catch{Fault("worker-reset");}
-                    history.Clear();suppressed.Clear();childEpoch=0;idleSent=true;
+                    var owned=worker;CaptureIdle(owned,childGeneration);
+                    history.Clear();suppressed.Clear();childEpoch=childGeneration=0;idleSent=true;
                 }
-                if(Volatile.Read(ref active)==0)
+                bool inactive;
+                lock(recoveryGate)
                 {
-                    Drain();history.Clear();suppressed.Clear();Volatile.Write(ref publication,null);
-                    if(worker is not null&&!idleSent){try{worker.Idle();}catch{Fault("worker-reset");}idleSent=true;childEpoch=0;}
+                    inactive=Volatile.Read(ref active)==0;
+                    if(inactive){Drain();history.Clear();suppressed.Clear();Volatile.Write(ref publication,null);}
                 }
+                if(inactive&&worker is not null&&!idleSent)
+                {var owned=worker;CaptureIdle(owned,childGeneration);idleSent=true;childEpoch=childGeneration=0;}
                 if(!queue.TryDequeue(out var block)){wake.WaitOne(25);continue;}
                 Interlocked.Decrement(ref queued);
                 var tracker=block.Timing;long dequeue=clock.Now;tracker?.Dequeued(block,dequeue);
@@ -299,15 +423,22 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
                     {
                         // Immutable FIRST lag snapshot precedes all drain/disposal. Source read ONCE.
                         var sourceAtFault=Volatile.Read(ref source);
-                        if(tracker is not null)Interlocked.CompareExchange(ref firstInputLag,tracker.FreezeFault(block,dequeue,futureNow,ageNow,Volatile.Read(ref queued),sourceAtFault),null);
-                        Fault("worker-input-lag");continue;
+                        if(!deadlineRecoveryEnabled&&tracker is not null)Interlocked.CompareExchange(ref firstInputLag,tracker.FreezeFault(block,dequeue,futureNow,ageNow,Volatile.Read(ref queued),sourceAtFault),null);
+                        if(!RequestDeadlineRecovery(block,dequeue,futureNow,ageNow,sourceAtFault))Fault("worker-input-lag",tracker?.Generation);
+                        history.Clear();suppressed.Clear();continue;
                     } // Existing source-stale bound; no replay of an old queue.
+                    serviceWorker=worker;
                     if(childEpoch!=block.Epoch)
-                    {stamp.ResetAttempted=true;worker!.Reset(block.Epoch,block.Rate);childEpoch=block.Epoch;lastId=lastFrames=expired=overflow=0;history.Clear();suppressed.Clear();}
-                    idleSent=false;serviceWorker=worker;stamp.FramesBefore=lastFrames;stamp.PrePush=clock.Now;var reply=worker!.Push(block);stamp.Returned=clock.Now;stamp.PushReturned=true;stamp.FramesAfter=reply.Frames;
+                    {stamp.ResetAttempted=true;serviceWorker!.Reset(block.Epoch,block.Rate);childEpoch=block.Epoch;childGeneration=tracker?.Generation??generation;lastId=lastFrames=expired=overflow=0;history.Clear();suppressed.Clear();}
+                    if(!CaptureCallIsCurrent(serviceWorker,tracker?.Generation??generation,block.Epoch))continue;
+                    idleSent=false;stamp.FramesBefore=lastFrames;stamp.PrePush=clock.Now;var reply=serviceWorker!.Push(block);stamp.Returned=clock.Now;stamp.PushReturned=true;stamp.FramesAfter=reply.Frames;
                     stamp.Send=reply.ParentSendQpc;stamp.Input=reply.InputQpc;stamp.Emit=reply.EmitQpc;stamp.Receipt=reply.ParentReceiptQpc;
                     ValidateReply(reply,block,clock.Frequency,lastId,lastFrames);stamp.Validated=true;lastFrames=reply.Frames;
-                    if(!CanAccept||block.Epoch!=Volatile.Read(ref source).Epoch)
+                    bool mutationGate=false,idleForLimit=false;
+                    try
+                    {
+                    if(deadlineRecoveryEnabled){Monitor.Enter(recoveryGate);mutationGate=true;}
+                    if(!CanAccept||block.Epoch!=Volatile.Read(ref source).Epoch||!CaptureCallIsCurrent(serviceWorker,tracker?.Generation??generation,block.Epoch))
                     {for(int i=0;i<reply.Events.Count;i++){NextChecked(ref rawEvents);NextChecked(ref cancelledRejected);}continue;}
                     var s=Volatile.Read(ref source);long filterNow=clock.Now;var old=Volatile.Read(ref publication);
                     if(s.Observed<=0||s.Observed>filterNow)throw new InvalidDataException("Source clock order");
@@ -330,11 +461,23 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
                     expired=checked(expired+history.RemoveAll(e=>(s.End-e.Event.Target)*1000.0/s.Rate>500));
                     while(history.Count>16){history.RemoveAt(0);overflow=checked(overflow+1);}
                     if(reply.State=="limit")
-                    {Volatile.Write(ref limit,1);history.Clear();Volatile.Write(ref publication,null);Drain();availability=RhythmAvailability.Limit;error="analysis-frame-limit";worker!.Idle();childEpoch=0;idleSent=true;continue;}
-                    availability=reply.Frames<3?RhythmAvailability.Priming:RhythmAvailability.Available;
-                    if(reply.Frames>=3)Volatile.Write(ref publication,new(generation,block.Epoch,block.Rate,reply.InputEnd,lastId,reply.ParentReceiptQpc,s.Revision,expired,overflow,Array.AsReadOnly(history.ToArray()),Array.AsReadOnly(suppressed.ToArray())));
+                    {Volatile.Write(ref limit,1);history.Clear();Volatile.Write(ref publication,null);Drain();availability=RhythmAvailability.Limit;error="analysis-frame-limit";idleForLimit=true;}
+                    else
+                    {
+                        if(!ResumeDeadlineRecovery(block,reply))continue;
+                        availability=reply.Frames<3?RhythmAvailability.Priming:RhythmAvailability.Available;
+                        if(reply.Frames>=3)Volatile.Write(ref publication,new(generation,block.Epoch,block.Rate,reply.InputEnd,lastId,reply.ParentReceiptQpc,s.Revision,expired,overflow,Array.AsReadOnly(history.ToArray()),Array.AsReadOnly(suppressed.ToArray())));
+                    }
+                    }
+                    finally{if(mutationGate)Monitor.Exit(recoveryGate);}
+                    if(idleForLimit){CaptureIdle(serviceWorker!,tracker?.Generation??generation,"worker-protocol");childEpoch=childGeneration=0;idleSent=true;}
                 }
-                catch{Fault("worker-protocol");}
+                catch
+                {
+                    long ownerGeneration=tracker?.Generation??generation;
+                    CaptureCallFailed("worker-protocol",serviceWorker,ownerGeneration);
+                    childEpoch=childGeneration=lastId=lastFrames=expired=overflow=0;history.Clear();suppressed.Clear();idleSent=true;
+                }
                 finally
                 {
                     block.Dispose();
@@ -387,14 +530,41 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
     sealed class SourceTap:IRhythmSourceTap
     {
         readonly ZeroRhythmRuntime runtime;readonly int rate,channels,size;readonly MonoRhythmPool pool;
-        float[]? fill;int count,disposed;long epoch,cursor,lastObserved;
-        public SourceTap(ZeroRhythmRuntime runtime,int rate,int channels){this.runtime=runtime;this.rate=rate;this.channels=channels;size=rate/100;pool=new(size);}
-        public void Discontinuity(){Clear();cursor=0;lastObserved=0;epoch=runtime.NewEpoch(rate);}
+        float[]? fill;int count,disposed;long epoch,cursor,lastObserved;readonly long tapGeneration;
+        public SourceTap(ZeroRhythmRuntime runtime,int rate,int channels){this.runtime=runtime;this.rate=rate;this.channels=channels;tapGeneration=Volatile.Read(ref runtime.generation);size=rate/100;pool=new(size);}
+        public void Discontinuity()
+        {
+            if(runtime.deadlineRecoveryEnabled)
+            {
+                lock(runtime.recoveryGate)
+                {
+                    if(tapGeneration!=runtime.generation||Volatile.Read(ref runtime.active)==0){Clear();epoch=0;return;}
+                    Clear();cursor=0;lastObserved=0;epoch=runtime.NewEpoch(rate);
+                }
+            }
+            else{Clear();cursor=0;lastObserved=0;epoch=runtime.NewEpoch(rate);}
+        }
         void Clear(){if(fill is not null){pool.Return(fill);fill=null;}count=0;}
+        // No worker/pipe call on the audio owner. Dropped old remainder has no new-epoch coordinate.
+        bool RecoveryBoundary(long observed)
+        {
+            if(!runtime.deadlineRecoveryEnabled)return true;
+            lock(runtime.recoveryGate)
+            {
+                if(tapGeneration!=runtime.generation||Volatile.Read(ref runtime.active)==0){Clear();return false;}
+                var r=runtime.deadlineRecovery;if(r.Status!="requested")return r.Status is not("failed" or "cancelled");
+                long now=runtime.clock.Now;
+                if(!long.TryParse(r.RequestedQpc,out long requested)||r.Generation!=tapGeneration||r.FromEpoch!=epoch||observed<=0||observed>now||now<requested||runtime.Elapsed(requested,now)>250)
+                {Volatile.Write(ref runtime.deadlineRecovery,r with{Status="failed",EndedQpc=RhythmServiceStamp.Q(now),Reason="source-boundary"});runtime.wake.Set();Clear();return false;}
+                if(observed<requested){Clear();return false;} // Already captured old packet; wait for a fresh Add.
+                Discontinuity();Volatile.Write(ref runtime.deadlineRecovery,r with{Status="priming",ToEpoch=epoch,PrimingQpc=RhythmServiceStamp.Q(now)});return true;
+            }
+        }
         public void Add(ReadOnlySpan<float> data,long observed)
         {
             long tapEntry=runtime.Now;
             if(disposed!=0)return;
+            if(!RecoveryBoundary(observed))return;
             if(data.Length%channels!=0||data.Length/channels>size*32){Discontinuity();return;}
             if(!runtime.CanAccept){Clear();epoch=0;return;}
             if(lastObserved>0&&runtime.Elapsed(lastObserved,observed)>250){Discontinuity();}
@@ -409,9 +579,9 @@ public sealed class ZeroRhythmRuntime:IRhythmRuntime
                 if(count!=size)continue;
                 runtime.Observe(epoch,rate,cursor,observed);
                 var block=new MonoRhythmBlock(pool,fill,size,epoch,rate,cursor-size,observed,tapEntry);fill=null;count=0;
-                if(!runtime.Submit(block)){block.Dispose();Discontinuity();runtime.availability=RhythmAvailability.Overload;return;}
+                if(!runtime.Submit(block)){block.Dispose();if(runtime.deadlineRecoveryEnabled&&Volatile.Read(ref runtime.deadlineRecovery).Status=="requested"){Clear();return;}Discontinuity();runtime.availability=RhythmAvailability.Overload;return;}
             }
         }
-        public void Dispose(){if(Interlocked.Exchange(ref disposed,1)==0){Clear();runtime.Drain();}}
+        public void Dispose(){if(Interlocked.Exchange(ref disposed,1)==0){Clear();if(!runtime.deadlineRecoveryEnabled||tapGeneration==Volatile.Read(ref runtime.generation))runtime.Drain();}}
     }
 }

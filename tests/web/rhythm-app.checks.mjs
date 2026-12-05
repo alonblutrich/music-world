@@ -88,20 +88,22 @@ try{
     assert.equal(compact.status,'available');assert.equal(compact.qpcFrequency,1000);assert.equal(compact.fault.branch,expectedBranch);assert.equal(compact.fault.previousServices.length,name==='tooOld'?64:1);
     const guardNow=compact.fault.ageGuardNowQpc??compact.fault.futureGuardNowQpc;
     const signedMs=Number(BigInt(guardNow)-BigInt(compact.fault.observedQpc))*1000/compact.qpcFrequency;
-    assert.equal(signedMs,name==='tooOld'?302:-1,'actual evaluated guard operands retain signed age');
+    assert.equal(signedMs,name==='tooOld'?(inputLagFixture.recoveryModels?300:302):-1,'actual evaluated guard operands retain signed age');
     assert.equal(compact.fault.cpuTicksPerSecond,10000000);
     assert.equal(compact.fault.coverage.status,name==='tooOld'?'COVERED':'UNKNOWN');
     assert.equal(compact.fault.coverage.coversFailedObservation,name==='tooOld');
-    if(name==='tooOld'){
+    if(name==='tooOld'&&!inputLagFixture.recoveryModels){
      const samples=compact.fault.cpuSamples;assert.equal(samples.length,4);
      assert.equal(Number(BigInt(samples[2].sampleStartQpc)-BigInt(samples[1].sampleEndQpc)),4297);
      assert.equal(Number(BigInt(samples[3].totalProcessorTicks)-BigInt(samples[0].totalProcessorTicks))*1000/compact.fault.cpuTicksPerSecond,984.375);
      assert.equal(compact.maxCpuQueryMs,3);assert.equal(compact.maxServiceMemorySampleMs,2);
     }
+    if(!inputLagFixture.recoveryModels){
     const service=compact.fault.previousServices[0];
     assert.equal(Number(BigInt(service.workerEmitQpc)-BigInt(service.workerInputQpc))*1000/compact.qpcFrequency,5);
     assert.equal(Number(BigInt(service.memorySampleEndQpc)-BigInt(service.memorySampleStartQpc))*1000/compact.qpcFrequency,2);
     assert(BigInt(service.dequeueQpc)>9007199254740991n);
+    }
     x.get('live-diagnostics').closest=()=>({open:true});clock+=1001;x.diagnosticsTick();
     assert.deepEqual(parse().learnedRhythmState.model.runtimeTiming,compact,'full DOM preserves same evidence');
     const cached=JSON.parse(JSON.stringify(x.read('readManualDiagnostics()'))).learnedRhythmState.model.runtimeTiming;
@@ -109,6 +111,7 @@ try{
     x.api.stop=async()=>{x.api.running=false;x.api.onState('stopped','stopped');};
     await x.handlers.get('stop:click')();clock+=1001;x.diagnosticsTick();
     const terminal=JSON.parse(JSON.stringify(parse()));assert.deepEqual(terminal.learnedRhythmState.model.runtimeTiming,compact,'Stop/terminal JSON capture preserves first fault');
+    if(inputLagFixture.recoveryModels&&name==='tooOld'){const disclosure=terminal.learnedRhythmState.model.deadlineRecovery;assert.equal(disclosure.availability,'available');assert.equal(disclosure.status,'failed');assert.equal(disclosure.attempts,1);assert.equal(compact.fault.previousServices.length,64);assert.equal(compact.fault.cpuSamples.length,4);}
     const text=JSON.stringify(terminal);assert(!text.includes('private-provider'));assert(!text.includes('fixture-header'));inputLagTerminals.push({name,terminal});
    }finally{x.api.dispose();}
   }
@@ -125,6 +128,24 @@ try{
   for(const mutate of [r=>delete r.qpcFrequency,r=>r.qpcFrequency=0,r=>r.maxCompletedServiceMs=Infinity,r=>r.privatePath='must-not-leak',r=>r.fault.previousServices.push(r.fault.previousServices[0]),r=>r.fault.branch=3,r=>r.fault.observedQpc='90071992547409930x',r=>r.fault.previousServices[0].token='must-not-leak',r=>r.fault.cpuSamples.push(r.fault.cpuSamples[0]),r=>r.fault.cpuSamples[0].totalProcessorTicks='secret',r=>r.fault.coverage.coversFailedObservation=false,r=>r.fault.previousServices[0].framesAfter=3]){
    const x=await boot(model('preparing'));
    try{x.api.running=true;x.api.lastFresh=clock;const p=wire();p.rhythmModel=structuredClone(inputLagFixture.tooOld);mutate(p.rhythmModel.runtimeTiming);p.rhythmStatus='error';p.rhythmV1=null;deliverActual(x.api,p);assert.equal(x.read('rhythmConsumer.status'),'error');assert.equal(x.world.events.length,0);x.diagnosticsTick();const text=x.get('live-diagnostics').textContent;assert(text.includes('unavailable'));assert(!text.includes('must-not-leak'));}finally{x.api.dispose();}
+  }
+  if(inputLagFixture.recoveryModels){
+   for(const name of ['requested','resumed','failed','cancelled']){
+    const x=await boot(model('preparing'));
+    try{
+     x.api.running=true;x.api.lastFresh=clock;const p=wire();p.rhythmModel=structuredClone(inputLagFixture.recoveryModels[name]);p.rhythmStatus=name==='failed'?'error':'priming';p.rhythmV1=null;deliverActual(x.api,JSON.parse(JSON.stringify(p)));x.diagnosticsTick();
+     const parse=()=>JSON.parse(x.get('live-diagnostics').textContent.slice(x.get('live-diagnostics').textContent.indexOf('{'))),compact=parse().learnedRhythmState.deadlineRecovery;
+     assert.equal(compact.availability,'available');assert.equal(compact.status,name);assert.equal(compact.attempts,1);assert.equal(compact.policyDeadlineMs,250);assert.equal(x.world.events.length,0);assert.equal(x.world.pulse.current,null);
+     x.get('live-diagnostics').closest=()=>({open:true});clock+=1001;x.diagnosticsTick();assert.deepEqual(parse().learnedRhythmState.model.deadlineRecovery,compact);
+     assert.deepEqual(JSON.parse(JSON.stringify(x.read('readManualDiagnostics()'))).learnedRhythmState.model.deadlineRecovery,compact);
+     x.api.stop=async()=>{x.api.running=false;x.api.onState('stopped','stopped');};await x.handlers.get('stop:click')();clock+=1001;x.diagnosticsTick();assert.deepEqual(JSON.parse(JSON.stringify(parse())).learnedRhythmState.model.deadlineRecovery,compact,'Stop preserves recovery disclosure, never requalifies first fault');
+    }finally{x.api.dispose();}
+   }
+   for(const mutate of [r=>r.attempts=2,r=>r.generation=2,r=>r.policyDeadlineMs=251,r=>r.privatePath='must-not-leak',r=>r.reason='must-not-leak',r=>r.requestedQpc='9999999999999999999',r=>r.resumedQpc='1']){
+    const x=await boot(model('preparing'));
+    try{x.api.running=true;x.api.lastFresh=clock;const p=wire();p.rhythmModel=structuredClone(inputLagFixture.recoveryModels.failed);mutate(p.rhythmModel.deadlineRecovery);p.rhythmStatus='error';p.rhythmV1=null;deliverActual(x.api,p);assert.equal(x.read('rhythmConsumer.model.deadlineRecovery.availability'),'unavailable');assert.equal(x.read('rhythmConsumer.model.deadlineRecovery.reason'),'invalid');assert.equal(x.world.events.length,0);x.diagnosticsTick();assert(!x.get('live-diagnostics').textContent.includes('must-not-leak'));}finally{x.api.dispose();}
+   }
+   console.log('PASS actual managed recovery DTO requested/resumed/failed/cancelled through compact/full/cached/Stop/JSON; joint64CPU4 firstfault; no cue admission; closed privacy/schema');
   }
   console.log('PASS actual serialized C# timing DTO through MusicApi/app/compact/full/cached/Stop/JSON, age+future, unavailable/redaction; cue guards unchanged');
  }

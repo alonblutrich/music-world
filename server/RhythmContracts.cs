@@ -13,7 +13,7 @@ public sealed class RhythmModelStateConverter():JsonStringEnumConverter<RhythmMo
 public sealed record RhythmModelInfo(string Provider,RhythmModelState State,double? WarmupMs,string? Error,
     long RawEventsObserved,long SilenceRejected,long StaleRejected,long CancelledRejected,long FutureRejected,
     long SourceResets,long QueueOverflows,long? MaxAnalysisFrames=null,int ProtocolVersion=2,string AnalysisMode="continuous",
-    long MaxFeatureIndex=1439999,RhythmWorkerMemory? WorkerMemory=null,RhythmInitialization? Initialization=null,RhythmWorkerState? WorkerState=null,RhythmRuntimeTiming? RuntimeTiming=null);
+    long MaxFeatureIndex=1439999,RhythmWorkerMemory? WorkerMemory=null,RhythmInitialization? Initialization=null,RhythmWorkerState? WorkerState=null,RhythmRuntimeTiming? RuntimeTiming=null,RhythmDeadlineRecovery? DeadlineRecovery=null);
 public sealed record RhythmWorkerMemory(long JobCommitLimitBytes,long JobPeakCommitBytes,long ProcessPeakWorkingSetBytes);
 public sealed record RhythmInitStage(int Stage,double WallMs,long? WheelMembers=null,long? VerifiedBytes=null,long? Threads=null,long? InteropThreads=null,
     long? CheckpointBytes=null,long? PickleOpcodes=null,long? StateTensors=null,long? StateElements=null,long? Parameters=null);
@@ -63,3 +63,7 @@ public sealed record RhythmRuntimeTiming(long Generation,long SubmittedBlocks,lo
     long MaxReservedQueueDepth,double MaxObservedToTapEntryMs,double MaxTapEntryToEnqueueAttemptMs,double MaxEnqueueAttemptToDequeueMs,
     double MaxCompletedServiceMs,double MaxWorkerInputToEmitMs,double MaxEmitToReceiptMs,double MaxReceiptToPushReturnMs,
     long ServiceMemorySamples,double MaxServiceMemorySampleMs,long InvalidTimingIntervals,bool CounterSaturated,RhythmInputLagFault? Fault,RhythmSourceTiming? FirstSource,long? QpcFrequency=null,long ServiceCpuSamples=0,long CpuQueryFailures=0,double MaxCpuQueryMs=0);
+
+// A disclosed discontinuity, never continuous qualification or a model restart. QPC receipt times only.
+public sealed record RhythmDeadlineRecovery(string Status,int Attempts,long Generation,long? FromEpoch,long? ToEpoch,
+    string? RequestedQpc,string? PrimingQpc,string? ResumedQpc,string? EndedQpc,string? Reason,int PolicyDeadlineMs=250);

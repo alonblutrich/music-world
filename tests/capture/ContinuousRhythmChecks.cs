@@ -236,6 +236,159 @@ static class ContinuousRhythmChecks
         }
         return n;
     }
+    public static void DeadlineRecovery(string? output=null)
+    {
+        var recoveryModels=new Dictionary<string,RhythmModelInfo>();int checks=0;void Check(bool ok,string message){if(!ok)throw new InvalidOperationException(message);checks++;Console.WriteLine("PASS "+message);}
+        void Until(Func<bool> test){long end=Environment.TickCount64+3000;while(!test()){if(Environment.TickCount64>end)throw new TimeoutException("Recovery managed fixture");Thread.Sleep(1);}}
+        static float[] Blocks(int n)=>new float[441*n];
+        void Request(ZeroRhythmRuntime rt,IRhythmSourceTap tap,RecoveryWorker w,TimingClock c)
+        {
+            Until(()=>rt.View("waiting",true).Model.State==RhythmModelState.Ready);rt.SetSourceSignal("sound");tap.Add(Blocks(32),c.Now);Until(()=>w.Calls==32);tap.Add(Blocks(32),c.Now);Until(()=>w.Calls==64);
+            w.HoldNext=true;tap.Add(Blocks(2),c.Now);if(!w.Entered.Wait(2000))throw new TimeoutException("Held service missing");c.Advance(300);w.Release.Set();
+            Until(()=>rt.View("sound",true).Model.DeadlineRecovery?.Status=="requested");
+        }
+        var c=new TimingClock();var w=new RecoveryWorker(c);using(var rt=new ZeroRhythmRuntime(()=>w,c,true,true))
+        {
+            rt.BeginSession(1);using var tap=rt.CreateSourceTap(44100,1);Request(rt,tap,w,c);
+            var first=rt.View("sound",true);recoveryModels["requested"]=first.Model;var frozen=first.Model.RuntimeTiming!;string frozenJson=JsonSerializer.Serialize(frozen);
+            Check(first.Status==RhythmAvailability.Priming&&first.Model.State==RhythmModelState.Preparing&&first.Snapshot is null,"Requested recovery never reports Ready/publication");
+            Check(first.Model.DeadlineRecovery is {Attempts:1,Generation:1,FromEpoch:1,ToEpoch:null}&&frozen.Fault is {Branch:2},"Original age fault frozen before one request");
+            Check(w.Initializations==1&&!w.Disposed&&w.Calls==65,"No restart or stale queued Push after request");
+            c.Advance(1);tap.Add(Blocks(10),c.Now);Until(()=>rt.View("sound",true).Model.DeadlineRecovery?.Status=="resumed");
+            var resumed=rt.View("sound",true);recoveryModels["resumed"]=resumed.Model;var recovery=resumed.Model.DeadlineRecovery!;
+            Check(recovery is {Attempts:1,FromEpoch:1,ToEpoch:2,Status:"resumed"}&&resumed.Model.State==RhythmModelState.Ready,"Source-owned fresh epoch resumes only after reset and three frames");
+            Check(resumed.Snapshot is {AnalysisEpoch:2,EndSampleIndex:4410}&&resumed.Snapshot.Events.All(e=>e.TargetSampleIndex<=4410)&&w.Seen.Any(z=>z.Epoch==2&&z.Start==0),"New epoch anchor starts at zero; no old target/cue crosses it");
+            Check(w.Initializations==1&&w.Resets==2&&w.Idles==1&&!w.Disposed,"Existing Idle/Reset retain one loaded worker");
+            Check(ReferenceEquals(frozen,resumed.Model.RuntimeTiming)&&frozenJson==JsonSerializer.Serialize(resumed.Model.RuntimeTiming),"Resumption cannot erase or alter original 64/CPU fault evidence");
+            w.Entered.Reset();w.Release.Reset();w.HoldNext=true;tap.Add(Blocks(2),c.Now);Check(w.Entered.Wait(2000),"Recurrence held service entered");c.Advance(251);w.Release.Set();Until(()=>rt.View("sound",true).Model.State==RhythmModelState.Error);
+            Check(rt.View("sound",true).Model.DeadlineRecovery is {Status:"failed",Attempts:1}&&w.Initializations==1&&w.Disposed,"Second age fault is hard error, never a second attempt");
+            recoveryModels["failed"]=rt.View("sound",true).Model;
+            Check(ReferenceEquals(frozen,rt.View("sound",true).Model.RuntimeTiming),"Recurrence preserves the first fault identity");
+        }
+        foreach(string end in new[]{"stop","generation","deadline","invalid-boundary","reset-failure"})
+        {
+            c=new TimingClock();w=new RecoveryWorker(c);using var rt=new ZeroRhythmRuntime(()=>w,c,true,true);rt.BeginSession(1);using var tap=rt.CreateSourceTap(44100,1);Request(rt,tap,w,c);var first=rt.View("sound",true).Model.RuntimeTiming;
+            if(end is "stop" or "generation")
+            {
+                rt.Stop();Until(()=>w.Idles==1);recoveryModels["cancelled"]=rt.View("waiting",false).Model;Check(rt.View("waiting",false).Model.DeadlineRecovery is {Status:"cancelled",Attempts:1},"Stop explicitly cancels pending recovery");
+                if(end=="generation")
+                {
+                    rt.BeginSession(2);using var next=rt.CreateSourceTap(44100,1);rt.SetSourceSignal("sound");c.Advance(1);tap.Add(Blocks(10),c.Now);next.Add(Blocks(10),c.Now);Until(()=>rt.View("sound",true).Snapshot is not null);
+                    Check(rt.View("sound",true).Model.DeadlineRecovery is {Status:"none",Attempts:0,Generation:2}&&rt.View("sound",true).Model.RuntimeTiming!.Fault is null&&w.Initializations==1,"Old tap cannot apply recovery to a new generation");
+                }
+                else{c.Advance(1000);tap.Add(Blocks(10),c.Now);Check(rt.View("waiting",false).Snapshot is null&&ReferenceEquals(first,rt.View("waiting",false).Model.RuntimeTiming),"Stopped tap cannot resume or erase fault");}
+            }
+            else
+            {
+                if(end=="deadline")c.Advance(251);
+                if(end=="invalid-boundary")tap.Add(Blocks(1),0);
+                if(end=="reset-failure"){w.FailReset=true;c.Advance(1);tap.Add(Blocks(10),c.Now);}
+                Until(()=>rt.View("sound",true).Model.State==RhythmModelState.Error);
+                Check(rt.View("sound",true).Model.DeadlineRecovery is {Status:"failed",Attempts:1}&&ReferenceEquals(first,rt.View("sound",true).Model.RuntimeTiming)&&w.Disposed,"Bounded recovery fails closed: "+end);
+            }
+        }
+        // Existing epoch check rejects a stale in-flight completion, not only queued records.
+        c=new TimingClock();w=new RecoveryWorker(c);using(var rt=new ZeroRhythmRuntime(()=>w,c,true,true))
+        {
+            rt.BeginSession(1);using var tap=rt.CreateSourceTap(44100,1);Until(()=>rt.View("waiting",true).Model.State==RhythmModelState.Ready);rt.SetSourceSignal("sound");tap.Add(Blocks(10),c.Now);Until(()=>w.Calls==10);
+            w.HoldNext=true;tap.Add(Blocks(1),c.Now);Check(w.Entered.Wait(2000),"In-flight fixture holds actual Push");tap.Discontinuity();w.Release.Set();Until(()=>w.Calls==11);
+            Check(rt.View("sound",true).Snapshot is null&&rt.View("sound",true).Model.CancelledRejected>0,"Old in-flight reply/event cannot publish after source-owned epoch change");
+            c.Advance(1);tap.Add(Blocks(10),c.Now);Until(()=>rt.View("sound",true).Snapshot is not null);rt.SetSourceSignal("silence");Check(rt.View("silence",true).Status==RhythmAvailability.Silence&&rt.View("silence",true).Snapshot is null&&rt.View("silence",true).Model.DeadlineRecovery is {Attempts:0},"Normal discontinuity/silence do not consume recovery allowance");
+        }
+        foreach(bool enabled in new[]{false,true})
+        {
+            c=new TimingClock();w=new RecoveryWorker(c);using var rt=new ZeroRhythmRuntime(()=>w,c,true,enabled);rt.BeginSession(1);using var tap=rt.CreateSourceTap(44100,1);Until(()=>rt.View("waiting",true).Model.State==RhythmModelState.Ready);tap.Add(Blocks(1),c.Now+1);Until(()=>rt.View("waiting",true).Model.State==RhythmModelState.Error);
+            Check(rt.View("waiting",true).Model.RuntimeTiming!.Fault is {Branch:1}&&rt.View("waiting",true).Model.DeadlineRecovery?.Attempts is null or 0,"Future clock remains hard error without recovery, enabled="+enabled);
+        }
+        foreach(string failure in new[]{"push-throw","push-malformed","reset-throw"})
+        {
+            c=new TimingClock();w=new RecoveryWorker(c);var replacement=new RecoveryWorker(c);int created=0;
+            using var rt=new ZeroRhythmRuntime(()=>Interlocked.Increment(ref created)==1?w:replacement,c,true,true);rt.BeginSession(1);using var old=rt.CreateSourceTap(44100,1);Until(()=>rt.View("waiting",true).Model.State==RhythmModelState.Ready);
+            if(failure=="reset-throw")w.HoldResetNext=true;else w.HoldNext=true;
+            w.ThrowPush=failure=="push-throw";w.MalformedPush=failure=="push-malformed";w.FailReset=failure=="reset-throw";old.Add(Blocks(1),c.Now);Check(w.Entered.Wait(2000),"Old generation operation held: "+failure);
+            rt.Stop();rt.BeginSession(2);using var next=rt.CreateSourceTap(44100,1);w.Release.Set();Until(()=>created==2&&rt.View("waiting",true).Model.State==RhythmModelState.Ready);rt.SetSourceSignal("sound");c.Advance(1);next.Add(Blocks(10),c.Now);Until(()=>rt.View("sound",true).Snapshot is not null);
+            Check(w.Disposed&&!replacement.Disposed&&replacement.Initializations==1&&rt.View("sound",true).Model.Error is null&&rt.View("sound",true).Model.DeadlineRecovery is {Generation:2,Attempts:0},"Old invalid worker retired; explicit new capture owns healthy replacement: "+failure);
+        }
+        {
+            c=new TimingClock();w=new RecoveryWorker(c){ThrowPush=true};int created=0;using var rt=new ZeroRhythmRuntime(()=>{created++;return w;},c,true,true);rt.BeginSession(1);using var tap=rt.CreateSourceTap(44100,1);Until(()=>rt.View("waiting",true).Model.State==RhythmModelState.Ready);tap.Add(Blocks(1),c.Now);Until(()=>rt.View("sound",true).Model.State==RhythmModelState.Error);
+            Check(w.Disposed&&created==1&&rt.View("sound",true).Model.Error=="worker-protocol","Broken CURRENT generation stays fatal; no automatic replacement");
+        }
+        {
+            var race=new RecoveryRaceClock();var worker=new RecoveryWorker(race){HoldNext=true};using var rt=new ZeroRhythmRuntime(()=>worker,race,true,true);rt.BeginSession(1);using var tap=rt.CreateSourceTap(44100,1);Until(()=>rt.View("waiting",true).Model.State==RhythmModelState.Ready);rt.SetSourceSignal("sound");tap.Add(Blocks(2),race.Now);Check(worker.Entered.Wait(2000),"Submit race starts with held worker and queued old block");
+            long observed=race.Now;var producer=new Thread(()=>{race.ProducerThread=Environment.CurrentManagedThreadId;tap.Add(Blocks(1),observed);});producer.Start();Check(race.StampEntered.Wait(2000),"Actual Submit paused AFTER acceptance check BEFORE enqueue");
+            race.Advance(300);worker.Release.Set();Until(()=>worker.Calls==1);race.StampRelease.Set();Check(producer.Join(2000),"Atomic Submit completes before request/drain owns gate");Until(()=>rt.View("sound",true).Model.DeadlineRecovery?.Status=="requested");
+            Check(worker.Calls==1&&rt.View("sound",true).Model.State==RhythmModelState.Preparing,"Old packet cannot enqueue after request drain or cause false recurrence");race.Advance(1);tap.Add(Blocks(10),race.Now);Until(()=>rt.View("sound",true).Model.DeadlineRecovery?.Status=="resumed");Check(worker.Seen.All(z=>z.Epoch!=1||z.End==441),"All old queued epoch work discarded; genuine fresh source resumes");
+        }
+        foreach(string boundary in new[]{"epoch-idle-throw","epoch-idle-success","stop-idle-throw","init-idle-throw"})
+        {
+            c=new TimingClock();w=new RecoveryWorker(c);var replacement=new RecoveryWorker(c);int created=0;
+            if(boundary=="init-idle-throw")w.HoldInitialize=true;
+            using var rt=new ZeroRhythmRuntime(()=>Interlocked.Increment(ref created)==1?w:replacement,c,true,true);rt.BeginSession(1);using var old=rt.CreateSourceTap(44100,1);
+            if(boundary=="init-idle-throw")
+            {Check(w.Entered.Wait(2000),"Global initialize held before stopped-capture Idle");w.HoldIdleNext=true;w.ThrowIdle=true;rt.Stop();w.Release.Set();}
+            else
+            {Until(()=>rt.View("waiting",true).Model.State==RhythmModelState.Ready);old.Add(Blocks(10),c.Now);Until(()=>w.Calls==10);w.HoldIdleNext=true;w.ThrowIdle=boundary!="epoch-idle-success";if(boundary=="stop-idle-throw")rt.Stop();else old.Discontinuity();}
+            Check(w.IdleEntered.Wait(2000),"Capture-owned Idle held: "+boundary);rt.Stop();rt.BeginSession(2);using var next=rt.CreateSourceTap(44100,1);w.IdleRelease.Set();
+            if(w.ThrowIdle)Until(()=>created==2&&rt.View("waiting",true).Model.State==RhythmModelState.Ready);else Until(()=>w.Idles==1);
+            rt.SetSourceSignal("sound");c.Advance(1);next.Add(Blocks(10),c.Now);Until(()=>rt.View("sound",true).Snapshot is not null);
+            Check(rt.View("sound",true).Model.Error is null&&rt.View("sound",true).Model.DeadlineRecovery is {Generation:2,Attempts:0}&&(!w.ThrowIdle?created==1&&!w.Disposed:w.Disposed&&!replacement.Disposed),"Idle outcome cannot poison/dispose new capture: "+boundary);
+        }
+        {
+            c=new TimingClock();w=new RecoveryWorker(c){HoldResetNext=true};using var rt=new ZeroRhythmRuntime(()=>w,c,true,true);rt.BeginSession(1);using var old=rt.CreateSourceTap(44100,1);Until(()=>rt.View("waiting",true).Model.State==RhythmModelState.Ready);old.Add(Blocks(1),c.Now);Check(w.Entered.Wait(2000),"Old Reset success held before new generation");rt.Stop();rt.BeginSession(2);using var next=rt.CreateSourceTap(44100,1);w.Release.Set();Until(()=>w.Idles==1);Check(w.Calls==0,"Successful old Reset is fenced BEFORE old Push");c.Advance(1);next.Add(Blocks(10),c.Now);Until(()=>rt.View("sound",true).Model.RuntimeTiming!.CompletedServiceAttempts==10);Check(w.Initializations==1&&!w.Disposed,"Healthy reset completion retains model for explicit new capture");
+        }
+        {
+            c=new TimingClock();w=new RecoveryWorker(c){HoldInitialize=true,ThrowInitialize=true};int created=0;using var rt=new ZeroRhythmRuntime(()=>{created++;return w;},c,true,true);rt.BeginSession(1);using var old=rt.CreateSourceTap(44100,1);Check(w.Entered.Wait(2000),"Global initialization failure held");rt.Stop();rt.BeginSession(2);using var next=rt.CreateSourceTap(44100,1);w.Release.Set();Until(()=>rt.View("waiting",true).Model.State==RhythmModelState.Error);Check(w.Disposed&&created==1&&rt.View("waiting",true).Model.Error=="worker-initialization","Genuine global initialize failure remains fatal across capture change");
+        }
+        foreach(bool active in new[]{false,true})
+        {
+            c=new TimingClock();w=new RecoveryWorker(c){ThrowIdle=true};using var rt=new ZeroRhythmRuntime(()=>w,c,true,true);rt.BeginSession(1);using var tap=rt.CreateSourceTap(44100,1);Until(()=>rt.View("waiting",true).Model.State==RhythmModelState.Ready);tap.Add(Blocks(10),c.Now);Until(()=>w.Calls==10);if(active)tap.Discontinuity();else rt.Stop();Until(()=>w.Disposed);Check(active?rt.View("sound",true).Model.Error=="worker-reset":rt.View("waiting",false).Model.State==RhythmModelState.Unloaded,"Current active Idle fails hard; inactive failed warmth is retired, active="+active);
+        }
+        foreach(bool insideMutation in new[]{false,true})
+        {
+            var clock=new RecoveryRaceClock();var worker=new RecoveryWorker(clock);using var rt=new ZeroRhythmRuntime(()=>worker,clock,true,true);rt.BeginSession(1);using var old=rt.CreateSourceTap(44100,1);Until(()=>rt.View("waiting",true).Model.State==RhythmModelState.Ready);rt.SetSourceSignal("sound");old.Add(Blocks(10),clock.Now);Until(()=>worker.Calls==10);
+            worker.ReturnLimit=!insideMutation;worker.BeforeReturn=()=>{worker.BeforeReturn=null;clock.HoldRead=insideMutation?2:1;clock.ProducerThread=Environment.CurrentManagedThreadId;};old.Add(Blocks(1),clock.Now);Check(clock.StampEntered.Wait(2000),"Actual reply completion held at "+(insideMutation?"owned mutation":"before owner check"));worker.ReturnLimit=false;
+            if(insideMutation)
+            {
+                var entered=new ManualResetEventSlim();var transition=new Thread(()=>{entered.Set();rt.Stop();rt.BeginSession(2);});transition.Start();Check(entered.Wait(2000)&&!transition.Join(40),"Stop/Begin cannot interleave owned result publication/Resume mutation");clock.StampRelease.Set();Check(transition.Join(2000),"Capture transition follows completed owned mutation");
+            }
+            else{rt.Stop();rt.BeginSession(2);clock.StampRelease.Set();}
+            using var next=rt.CreateSourceTap(44100,1);Until(()=>worker.Idles>=1);Check(typeof(ZeroRhythmRuntime).GetField("publication",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(rt) is null&&rt.View("waiting",true).Model.Error is null,"Stale reply cannot leave old publication/limit in new generation");rt.SetSourceSignal("sound");clock.Advance(1);next.Add(Blocks(10),clock.Now);Until(()=>rt.View("sound",true).Snapshot is not null);
+        }
+        if(output is not null)
+        {
+            var thin=recoveryModels.ToDictionary(k=>k.Key,k=>k.Value with{RuntimeTiming=null});
+            var wire=new{schema="synthetic-server-input-lag-v1",tooOld=recoveryModels["failed"],future=InputLagExample(true),recoveryModels=thin};
+            byte[] bytes=JsonSerializer.SerializeToUtf8Bytes(wire,new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            if(bytes.Length>65536||!Path.IsPathFullyQualified(output))throw new InvalidDataException("Existing fixture bound");
+            using var file=new FileStream(output,FileMode.CreateNew,FileAccess.Write,FileShare.None);file.Write(bytes);
+            Console.WriteLine("PASS_RECOVERY_ACTUAL_DTO_FIXTURE bytes="+bytes.Length);
+        }
+        Console.WriteLine(JsonSerializer.Serialize(new{status="PASS_DEADLINE_RECOVERY_MANAGED",checks,modelCalls=0,hosts=0,audio=0,policyDeadlineMs=250,attemptLimit=1}));
+    }
+    sealed class RecoveryWorker(IRhythmClock clock):IRhythmWorker
+    {
+        public ManualResetEventSlim Entered=new(false),Release=new(false);public volatile bool HoldNext,HoldResetNext,FailReset,ThrowPush,MalformedPush,HoldIdleNext,ThrowIdle,HoldInitialize,ThrowInitialize,ReturnLimit;public Action? BeforeReturn;public ManualResetEventSlim IdleEntered=new(false),IdleRelease=new(false);public int Calls,Initializations,Resets,Idles;public bool Disposed;long lastId;
+        public readonly List<(long Epoch,long Start,long End)> Seen=new();
+        public WorkerCpuSample LastPushCpuSample{get;private set;}
+        public void Initialize(){Initializations++;if(HoldInitialize){Entered.Set();if(!Release.Wait(3000))throw new TimeoutException("Held global initialize");}if(ThrowInitialize)throw new InvalidDataException("Managed global initialize failure");}
+        public void Reset(long epoch,int sampleRate){if(HoldResetNext){HoldResetNext=false;Entered.Set();if(!Release.Wait(3000))throw new TimeoutException("Held reset");}if(FailReset)throw new InvalidDataException("Managed reset refusal");lastId=0;Resets++;}
+        public void Idle(){if(HoldIdleNext){HoldIdleNext=false;IdleEntered.Set();if(!IdleRelease.Wait(3000))throw new TimeoutException("Held Idle");}if(ThrowIdle)throw new InvalidDataException("Managed Idle failure");Interlocked.Increment(ref Idles);}
+        public WorkerRhythmReply Push(MonoRhythmBlock b)
+        {
+            long sent=clock.Now;Seen.Add((b.Epoch,b.Start,b.End));if(HoldNext){HoldNext=false;Entered.Set();if(!Release.Wait(3000))throw new TimeoutException("Recovery fixture held");}
+            if(ThrowPush)throw new InvalidDataException("Managed held Push failure");
+            long now=clock.Now,frames=Math.Max(0,b.End*50/b.Rate-2);LastPushCpuSample=(Calls+1)%16==0?new(now,now,(Calls+1)*156250L,1):default;var events=frames>=3?new[]{new WorkerRhythmEvent(++lastId,"beat",b.End-10,b.End,sent,now,now)}:Array.Empty<WorkerRhythmEvent>();
+            var reply=new WorkerRhythmReply(MalformedPush?-1:b.Epoch,b.End,frames,ReturnLimit?"limit":"available",lastId,clock.Frequency,sent,now,sent,now,events);Interlocked.Increment(ref Calls);BeforeReturn?.Invoke();return reply;
+        }
+        public void Dispose(){Disposed=true;Release.Set();IdleRelease.Set();}
+    }
+    sealed class RecoveryRaceClock:IRhythmClock
+    {
+        long now=10000;int producerReads;public int ProducerThread,HoldRead=2;public ManualResetEventSlim StampEntered=new(false),StampRelease=new(false);
+        public long Frequency=>1000;public bool Compatible=>true;
+        public long Now{get{if(Environment.CurrentManagedThreadId==ProducerThread&&Interlocked.Increment(ref producerReads)==HoldRead){StampEntered.Set();if(!StampRelease.Wait(3000))throw new TimeoutException("Held source stamp");}return Interlocked.Read(ref now);}}
+        public void Advance(long value)=>Interlocked.Add(ref now,value);
+    }
     sealed class SequenceClock(params long[] values):IRhythmClock
     {public int Reads;public long Frequency=>1000;public bool Compatible=>true;public long Now=>values[Reads++];}
     sealed class TimingClock:IRhythmClock

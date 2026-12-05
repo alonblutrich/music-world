@@ -81,13 +81,37 @@ function runtimeTimingView(value,generation){
  }catch{return unavailable('invalid');}
 }
 
+// Optional recovery disclosure only; malformed metadata cannot admit or resurrect a cue.
+function deadlineRecoveryView(value,generation){
+ const unavailable=reason=>Object.freeze({availability:'unavailable',reason});
+ if(value===null||value===undefined)return unavailable('missing');
+ const keys=['status','attempts','generation','fromEpoch','toEpoch','requestedQpc','primingQpc','resumedQpc','endedQpc','reason','policyDeadlineMs'];
+ const statuses=['none','requested','priming','resumed','failed','cancelled'],reasons=[null,'input-age','clock','source-changed','deadline','source-boundary','hard-error','stop'];
+ const clock=v=>v===null||typeof v==='string'&&/^[1-9][0-9]{0,18}$/.test(v)&&(v.length<19||v<='9223372036854775807');
+ try{
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==keys.length||!keys.every(k=>Object.hasOwn(value,k))||!statuses.includes(value.status)||!safe(value.attempts)||value.attempts>1||value.generation!==generation||value.policyDeadlineMs!==250||!reasons.includes(value.reason)||!['fromEpoch','toEpoch'].every(k=>value[k]===null||safe(value[k],1))||!['requestedQpc','primingQpc','resumedQpc','endedQpc'].every(k=>clock(value[k])))return unavailable('invalid');
+  if(value.attempts===0){if(value.status!=='none'||value.reason!==null||['fromEpoch','toEpoch','requestedQpc','primingQpc','resumedQpc','endedQpc'].some(k=>value[k]!==null))return unavailable('invalid');}
+  else{
+   if(value.status==='none'||value.fromEpoch===null||value.requestedQpc===null)return unavailable('invalid');
+   if((value.toEpoch===null)!==(value.primingQpc===null)||value.toEpoch!==null&&value.toEpoch<=value.fromEpoch)return unavailable('invalid');
+   const times=['requestedQpc','primingQpc','resumedQpc','endedQpc'].map(k=>value[k]).filter(v=>v!==null);
+   if(times.some((v,i)=>i>0&&BigInt(v)<BigInt(times[i-1])))return unavailable('invalid');
+   if(value.status==='requested'&&(value.toEpoch!==null||value.resumedQpc!==null||value.endedQpc!==null||value.reason!=='input-age'))return unavailable('invalid');
+   if(value.status==='priming'&&(value.toEpoch===null||value.resumedQpc!==null||value.endedQpc!==null||value.reason!=='input-age'))return unavailable('invalid');
+   if(value.status==='resumed'&&(value.toEpoch===null||value.resumedQpc===null||value.endedQpc!==value.resumedQpc||value.reason!=='input-age'))return unavailable('invalid');
+   if(['failed','cancelled'].includes(value.status)&&(value.endedQpc===null||value.reason===null))return unavailable('invalid');
+   if(value.status==='cancelled'&&(value.resumedQpc!==null||value.reason!=='stop'))return unavailable('invalid');
+  }
+  return Object.freeze({availability:'available',...Object.fromEntries(keys.map(k=>[k,value[k]]))});
+ }catch{return unavailable('invalid');}
+}
 function modelView(model,generation){
  requireValue(model&&states.has(model.state)&&typeof model.provider==='string'&&model.provider.length<=128,'model');
  requireValue(model.protocolVersion===2&&model.analysisMode==='continuous'&&model.maxAnalysisFrames===null&&model.maxFeatureIndex===1439999,'model-capability');
  requireValue((model.warmupMs===null||age(model.warmupMs))&&(model.error===null||typeof model.error==='string'),'model-bounds');
  for(const key of counters)requireValue(safe(model[key]),'model-counter');
  // Retain only a fixed error code; omit provider and all free-form error strings.
- return {errorCode:model.error===null?null:modelErrorCodes.has(model.error)?model.error:'unknown',...Object.fromEntries(['state','warmupMs','protocolVersion','analysisMode','maxAnalysisFrames','maxFeatureIndex',...counters].map(key=>[key,model[key]])),...workerView(model),runtimeTiming:runtimeTimingView(model.runtimeTiming,generation)};
+ return {errorCode:model.error===null?null:modelErrorCodes.has(model.error)?model.error:'unknown',...Object.fromEntries(['state','warmupMs','protocolVersion','analysisMode','maxAnalysisFrames','maxFeatureIndex',...counters].map(key=>[key,model[key]])),...workerView(model),runtimeTiming:runtimeTimingView(model.runtimeTiming,generation),deadlineRecovery:deadlineRecoveryView(model.deadlineRecovery,generation)};
 }
 const suppressionReasons=new Set(['source-silence','source-cancelled','source-future','source-stale','publication-revision','snapshot-age','snapshot-cancelled','snapshot-future']);
 // Independent audit only: never changes cue eligibility or substitutes aggregate rejection counts.
